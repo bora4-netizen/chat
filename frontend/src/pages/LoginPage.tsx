@@ -1,0 +1,88 @@
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { Logo } from '../components/Logo';
+import { useTheme } from '../context/ThemeContext';
+import { Moon, Sun } from 'lucide-react';
+
+export function LoginPage() {
+  const { login } = useAuth();
+  const { theme, toggle } = useTheme();
+  const nav = useNavigate();
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      await login(identifier, password);
+      nav('/');
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Login failed.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-bora-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
+      <div className="mx-auto flex min-h-screen max-w-6xl items-center justify-center px-4 py-10">
+        <div className="grid w-full max-w-5xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 lg:grid-cols-2">
+          <div className="relative hidden bg-bora-600 p-10 text-white lg:flex lg:flex-col lg:justify-between">
+            <div className="absolute inset-0 opacity-20" style={{backgroundImage:'radial-gradient(circle at 1px 1px, white 1px, transparent 0)', backgroundSize:'28px 28px'}} />
+            <div className="relative">
+              <div className="flex items-center gap-3">
+                <div className="h-11 w-11 rounded-2xl bg-white/15 p-2 backdrop-blur">
+                  <svg viewBox="0 0 24 24" fill="none" className="h-full w-full"><path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5V13a3.5 3.5 0 0 1-3.5 3.5H9l-4 3.5V16.5A3.5 3.5 0 0 1 4 13V7.5Z" fill="currentColor"/></svg>
+                </div>
+                <span className="text-2xl font-bold">BORA Messenger</span>
+              </div>
+              <h1 className="mt-14 text-4xl font-bold leading-tight">Stay close to the people who matter.</h1>
+              <p className="mt-4 max-w-md text-bora-100">Real-time messaging, secure conversations, and a clean experience across all your devices.</p>
+            </div>
+            <div className="relative space-y-3 text-sm text-bora-100">
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Instant delivery & read receipts</div>
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Private one-to-one and group chats</div>
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Built with security in mind</div>
+            </div>
+          </div>
+          <div className="p-8 sm:p-10">
+            <div className="flex items-start justify-between gap-4">
+              <Logo />
+              <button onClick={toggle} className="btn-secondary !px-3 !py-2" aria-label="Toggle theme">
+                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+              </button>
+            </div>
+            <h2 className="mt-10 text-2xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
+            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to BORA Messenger.</p>
+
+            {error && <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">{error}</div>}
+
+            <form onSubmit={onSubmit} className="mt-8 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">Email, username, or phone</label>
+                <input className="input" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="you@example.com" required />
+              </div>
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Password</label>
+                  <Link to="/forgot-password" className="text-sm font-medium text-bora-600 hover:text-bora-700">Forgot password?</Link>
+                </div>
+                <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter your password" required />
+              </div>
+              <button className="btn-primary w-full" disabled={loading}>{loading ? 'Signing in...' : 'Sign in'}</button>
+            </form>
+
+            <p className="mt-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              Don't have an account? <Link to="/register" className="font-semibold text-bora-600 hover:text-bora-700">Create one</Link>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

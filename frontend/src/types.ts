@@ -1,0 +1,60 @@
+export interface User {
+  id: string;
+  email?: string;
+  phone?: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string | null;
+  bio?: string | null;
+  status_message?: string | null;
+  last_seen_at?: string | null;
+  is_admin?: number;
+}
+
+export interface Message {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  type: 'text' | 'image' | 'file' | 'system';
+  body: string | null;
+  reply_to_id?: string | null;
+  is_edited: number;
+  is_deleted: number;
+  created_at: string;
+  updated_at: string;
+  sender_name?: string;
+  sender_avatar?: string | null;
+  attachments?: Attachment[];
+  reply_to?: { id: string; body: string | null; sender_id: string; is_deleted: number } | null;
+}
+
+export interface Attachment {
+  id: string;
+  file_name: string;
+  file_path: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface Conversation {
+  id: string;
+  type: 'direct' | 'group';
+  title?: string | null;
+  created_at: string;
+  updated_at: string;
+  is_muted?: number;
+  last_read_at?: string | null;
+  members: User[];
+  lastMessage?: Message | null;
+  unreadCount?: number;
+}
+
+export interface FriendRequest {
+  id: string;
+  status: string;
+  created_at: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string | null;
+}

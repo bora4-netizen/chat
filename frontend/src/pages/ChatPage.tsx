@@ -1,0 +1,738 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { api, getAssetUrl } from '../lib/api';
+import { getSocket } from '../lib/socket';
+import type { Conversation, FriendRequest, Message, User } from '../types';
+import { LogoMark } from '../components/Logo';
+import {
+  Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
+  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info
+} from 'lucide-react';
+
+type Tab = 'chats' | 'friends' | 'requests' | 'settings';
+
+export function ChatPage() {
+  const { user, logout, refreshMe } = useAuth();
+  const { theme, toggle } = useTheme();
+  const [tab, setTab] = useState<Tab>('chats');
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [text, setText] = useState('');
+  const [search, setSearch] = useState('');
+  const [friends, setFriends] = useState<User[]>([]);
+  const [incoming, setIncoming] = useState<FriendRequest[]>([]);
+  const [outgoing, setOutgoing] = useState<FriendRequest[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [searchResults, setSearchResults] = useState<User[]>([]);
+  const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
+  const [typingMap, setTypingMap] = useState<Record<string, string[]>>({});
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [editing, setEditing] = useState<Message | null>(null);
+  const [showRight, setShowRight] = useState(true);
+  const [mobileShowList, setMobileShowList] = useState(true);
+  const [msgSearch, setMsgSearch] = useState('');
+  const [msgSearchResults, setMsgSearchResults] = useState<Message[]>([]);
+  const [file, setFile] = useState<File | null>(null);
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [showGroup, setShowGroup] = useState(false);
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<any[]>([]);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const typingTimer = useRef<any>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const active = useMemo(() => conversations.find(c => c.id === activeId) || null, [conversations, activeId]);
+
+  function otherMember(conv: Conversation | null) {
+    if (!conv || conv.type !== 'direct') return null;
+    return conv.members.find(m => m.id !== user?.id) || null;
+  }
+  const activeOther = otherMember(active);
+
+  async function loadConversations() {
+    const res = await api.get('/conversations');
+    setConversations(res.data.conversations);
+  }
+  async function loadFriends() {
+    const res = await api.get('/friends');
+    setFriends(res.data.friends);
+  }
+  async function loadRequests() {
+    const res = await api.get('/friends/requests');
+    setIncoming(res.data.incoming);
+    setOutgoing(res.data.outgoing);
+  }
+  async function loadOnline() {
+    const res = await api.get('/presence/online');
+    setOnlineIds(new Set(res.data.userIds || []));
+  }
+
+  async function loadBlocked() {
+    const res = await api.get('/blocks');
+    setBlockedUsers(res.data.blocked || []);
+  }
+
+  useEffect(() => {
+    loadConversations();
+    loadFriends();
+    loadRequests();
+    loadOnline().catch(() => {});
+    loadBlocked().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!activeId) return;
+    setLoadingMessages(true);
+    api.get(`/conversations/${activeId}/messages`).then(res => {
+      setMessages(res.data.messages);
+      scrollToBottom();
+    }).finally(() => setLoadingMessages(false));
+    api.post(`/conversations/${activeId}/read`).then(() => loadConversations()).catch(() => {});
+    getSocket()?.emit('conversation:join', { conversationId: activeId });
+    setMsgSearch(''); setMsgSearchResults([]);
+  }, [activeId]);
+
+  useEffect(() => { scrollToBottom(); }, [messages.length]);
+
+  function scrollToBottom() {
+    setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+  }
+
+  useEffect(() => {
+    const socket = getSocket();
+    if (!socket) return;
+
+    const onNew = ({ message }: { message: Message }) => {
+      if (message.conversation_id === activeId) {
+        setMessages(prev => prev.some(m => m.id === message.id) ? prev : [...prev, message]);
+        if (message.sender_id !== user?.id) {
+          api.post(`/conversations/${message.conversation_id}/read`).catch(() => {});
+          socket.emit('messages:read', { conversationId: message.conversation_id });
+        }
+      }
+      loadConversations();
+    };
+    const onUpdated = ({ message }: { message: Message }) => {
+      setMessages(prev => prev.map(m => m.id === message.id ? message : m));
+      loadConversations();
+    };
+    const onRead = ({ conversationId, userId: readerId }: any) => {
+      if (conversationId === activeId && readerId !== user?.id) {
+        // refresh to reflect read state (simple approach)
+        loadConversations();
+      }
+    };
+    const onTyping = ({ conversationId, userId: uid, isTyping }: any) => {
+      if (uid === user?.id) return;
+      setTypingMap(prev => {
+        const list = new Set(prev[conversationId] || []);
+        if (isTyping) list.add(uid); else list.delete(uid);
+        return { ...prev, [conversationId]: Array.from(list) };
+      });
+    };
+    const onPresence = ({ userId: uid, online }: any) => {
+      setOnlineIds(prev => {
+        const next = new Set(prev);
+        if (online) next.add(uid); else next.delete(uid);
+        return next;
+      });
+      loadConversations();
+    };
+    const onConvUpdated = () => { loadConversations(); loadRequests(); loadFriends(); };
+
+    socket.on('message:new', onNew);
+    socket.on('message:updated', onUpdated);
+    socket.on('messages:read', onRead);
+    socket.on('typing:update', onTyping);
+    socket.on('presence:update', onPresence);
+    socket.on('conversation:updated', onConvUpdated);
+    return () => {
+      socket.off('message:new', onNew);
+      socket.off('message:updated', onUpdated);
+      socket.off('messages:read', onRead);
+      socket.off('typing:update', onTyping);
+      socket.off('presence:update', onPresence);
+      socket.off('conversation:updated', onConvUpdated);
+    };
+  }, [activeId, user?.id]);
+
+  function handleTyping(value: string) {
+    setText(value);
+    const socket = getSocket();
+    if (!socket || !activeId) return;
+    socket.emit('typing:start', { conversationId: activeId });
+    clearTimeout(typingTimer.current);
+    typingTimer.current = setTimeout(() => socket.emit('typing:stop', { conversationId: activeId }), 1200);
+  }
+
+  async function sendMessage(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!activeId || sending) return;
+    if (!text.trim() && !file) return;
+    if (editing) {
+      await api.patch(`/conversations/${activeId}/messages/${editing.id}`, { body: text.trim() });
+      setEditing(null);
+      setText('');
+      return;
+    }
+    setSending(true);
+    try {
+      const form = new FormData();
+      form.append('body', text.trim());
+      if (replyTo) form.append('replyToId', replyTo.id);
+      if (file) form.append('file', file);
+      await api.post(`/conversations/${activeId}/messages`, form);
+      setText(''); setReplyTo(null); setFile(null);
+      getSocket()?.emit('typing:stop', { conversationId: activeId });
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'Failed to send message.');
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function startDirect(userId: string) {
+    try {
+      const res = await api.post('/conversations/direct', { userId });
+      await loadConversations();
+      setActiveId(res.data.conversation.id);
+      setTab('chats');
+      setMobileShowList(false);
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'Could not start conversation.');
+    }
+  }
+
+  async function searchUsers() {
+    if (userSearch.trim().length < 2) { setSearchResults([]); return; }
+    const res = await api.get('/users/search', { params: { q: userSearch.trim() } });
+    setSearchResults(res.data.users);
+  }
+
+  async function sendFriendRequest(userId: string) {
+    try {
+      await api.post('/friends/requests', { userId });
+      setNotice('Friend request sent.');
+      loadRequests();
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'Could not send request.');
+    }
+  }
+  async function acceptRequest(id: string) {
+    const res = await api.post(`/friends/requests/${id}/accept`);
+    await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
+    if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
+  }
+  async function rejectRequest(id: string) { await api.post(`/friends/requests/${id}/reject`); loadRequests(); }
+  async function removeFriend(userId: string) { await api.delete(`/friends/${userId}`); loadFriends(); loadConversations(); }
+  async function blockUser(userId: string) { await api.post('/blocks', { userId }); setNotice('User blocked.'); loadFriends(); loadConversations(); loadBlocked(); }
+  async function unblockUser(userId: string) { await api.delete(`/blocks/${userId}`); setNotice('User unblocked.'); }
+  async function deleteConversation(id: string) { await api.delete(`/conversations/${id}`); if (activeId === id) { setActiveId(null); setMessages([]); } loadConversations(); }
+  async function toggleMute(id: string, muted: boolean) { await api.post(`/conversations/${id}/mute`, { muted }); loadConversations(); }
+
+  async function doMsgSearch() {
+    if (!activeId || !msgSearch.trim()) { setMsgSearchResults([]); return; }
+    const res = await api.get(`/conversations/${activeId}/search`, { params: { q: msgSearch.trim() } });
+    setMsgSearchResults(res.data.messages);
+  }
+
+  async function createGroup() {
+    if (!groupTitle.trim() || groupMembers.length === 0) { setNotice('Enter a group name and select members.'); return; }
+    try {
+      const res = await api.post('/conversations/group', { title: groupTitle.trim(), memberIds: groupMembers });
+      setShowGroup(false); setGroupTitle(''); setGroupMembers([]);
+      await loadConversations();
+      setActiveId(res.data.conversation.id);
+      setTab('chats');
+      setMobileShowList(false);
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'Could not create group.');
+    }
+  }
+
+  async function unblock(userId: string) {
+    await api.delete(`/blocks/${userId}`);
+    loadBlocked();
+    setNotice('User unblocked.');
+  }
+
+  async function saveProfile(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    await api.patch('/users/me', {
+      displayName: fd.get('displayName'),
+      bio: fd.get('bio'),
+      statusMessage: fd.get('statusMessage'),
+    });
+    await refreshMe();
+    setNotice('Profile updated.');
+  }
+  async function uploadAvatar(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append('avatar', f);
+    await api.post('/users/me/avatar', fd);
+    await refreshMe();
+  }
+
+  const filteredConversations = conversations.filter(c => {
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    const other = otherMember(c);
+    const title = c.type === 'group' ? c.title : other?.display_name;
+    return (title || '').toLowerCase().includes(q) || (other?.username || '').toLowerCase().includes(q);
+  });
+
+  function convTitle(c: Conversation) {
+    if (c.type === 'group') return c.title || 'Group';
+    const o = otherMember(c);
+    return o?.display_name || 'Conversation';
+  }
+  function convAvatar(c: Conversation) {
+    if (c.type === 'group') return null;
+    return getAssetUrl(otherMember(c)?.avatar_url);
+  }
+  function isOtherOnline(c: Conversation) {
+    const o = otherMember(c);
+    return o ? onlineIds.has(o.id) : false;
+  }
+
+  const typingInActive = activeId ? (typingMap[activeId] || []).filter(id => id !== user?.id) : [];
+  const typingLabel = typingInActive.length > 0 ? 'typing...' : null;
+
+  return (
+    <div className="h-screen bg-slate-100 p-2 dark:bg-slate-950 sm:p-4">
+      <div className="mx-auto flex h-full max-w-[1600px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
+        {/* Left column */}
+        <aside className={`${mobileShowList ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 dark:border-slate-800 md:flex md:w-[340px] lg:w-[360px]`}>
+          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <LogoMark className="h-10 w-10" />
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
+                  <div className="text-xs text-slate-500">{user?.display_name}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Toggle theme">{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
+                <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Logout"><LogOut size={18}/></button>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-2">
+              {([
+                {id:'chats', icon: MessageSquarePlus, label:'Chats'},
+                {id:'friends', icon: Users, label:'Friends'},
+                {id:'requests', icon: UserPlus, label:'Requests'},
+                {id:'settings', icon: Settings, label:'Settings'},
+              ] as const).map(t => (
+                <button key={t.id} onClick={() => setTab(t.id)} className={`flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-xs font-medium ${tab===t.id ? 'bg-bora-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
+                  <t.icon size={15}/> <span className="hidden lg:inline">{t.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {tab === 'chats' && (
+            <>
+              <div className="p-3 space-y-2">
+                <div className="relative">
+                  <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input className="input !py-2.5 !pl-9" placeholder="Search conversations..." value={search} onChange={e => setSearch(e.target.value)} />
+                </div>
+                <button className="btn-secondary w-full !py-2 text-xs" onClick={() => { setShowGroup(v=>!v); loadFriends(); }}><Users size={14}/> New group chat</button>
+                {showGroup && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/50">
+                    <input className="input !py-2 mb-2" placeholder="Group name" value={groupTitle} onChange={e=>setGroupTitle(e.target.value)} />
+                    <div className="max-h-32 overflow-y-auto space-y-1 mb-2">
+                      {friends.map(f => (
+                        <label key={f.id} className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={groupMembers.includes(f.id)} onChange={e => setGroupMembers(prev => e.target.checked ? [...prev, f.id] : prev.filter(x=>x!==f.id))} />
+                          <span className="truncate">{f.display_name}</span>
+                        </label>
+                      ))}
+                      {friends.length === 0 && <div className="text-xs text-slate-500">Add friends first.</div>}
+                    </div>
+                    <button className="btn-primary w-full !py-2 text-xs" onClick={createGroup}>Create group</button>
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 overflow-y-auto px-2 pb-2">
+                {filteredConversations.length === 0 && <div className="p-6 text-center text-sm text-slate-500">No conversations yet. Add a friend to start chatting.</div>}
+                {filteredConversations.map(c => {
+                  const other = otherMember(c);
+                  const activeItem = c.id === activeId;
+                  return (
+                    <button key={c.id} onClick={() => { setActiveId(c.id); setMobileShowList(false); }} className={`mb-1 flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition ${activeItem ? 'bg-bora-50 dark:bg-bora-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
+                      <div className="relative">
+                        <Avatar src={convAvatar(c)} name={convTitle(c)} />
+                        {c.type === 'direct' && isOtherOnline(c) && <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" />}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{convTitle(c)}</span>
+                          <span className="shrink-0 text-[11px] text-slate-400">{c.lastMessage ? formatTime(c.lastMessage.created_at) : ''}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                            {typingMap[c.id]?.length ? <span className="text-bora-600">typing...</span> : (c.lastMessage?.is_deleted ? 'Message deleted' : (c.lastMessage?.body || (c.lastMessage?.attachments?.length ? 'Attachment' : 'No messages yet')))}
+                          </p>
+                          {(c.unreadCount || 0) > 0 && <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-bora-600 px-1.5 text-[10px] font-bold text-white">{c.unreadCount}</span>}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {tab === 'friends' && (
+            <div className="flex-1 overflow-y-auto p-3">
+              <div className="mb-3">
+                <div className="flex gap-2">
+                  <input className="input !py-2.5" placeholder="Search by username, email, phone..." value={userSearch} onChange={e => setUserSearch(e.target.value)} onKeyDown={e => e.key==='Enter' && searchUsers()} />
+                  <button className="btn-primary !px-3" onClick={searchUsers}><Search size={16}/></button>
+                </div>
+              </div>
+              {searchResults.length > 0 && (
+                <div className="mb-4">
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Search results</div>
+                  {searchResults.map(u => (
+                    <div key={u.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                      <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold">{u.display_name}</div>
+                        <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                      </div>
+                      <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Your friends</div>
+              {friends.length === 0 && <div className="p-4 text-sm text-slate-500">No friends yet. Search to add someone.</div>}
+              {friends.map(f => (
+                <div key={f.id} className="mb-2 flex items-center gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                  <div className="relative">
+                    <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
+                    {onlineIds.has(f.id) && <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">{f.display_name}</div>
+                    <div className="truncate text-xs text-slate-500">@{f.username}</div>
+                  </div>
+                  <button className="rounded-lg bg-bora-50 px-2.5 py-1.5 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(f.id)}>Message</button>
+                  <button className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove friend" onClick={() => removeFriend(f.id)}><X size={14}/></button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {tab === 'requests' && (
+            <div className="flex-1 overflow-y-auto p-3">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Incoming requests</div>
+              {incoming.length === 0 && <div className="mb-4 p-3 text-sm text-slate-500">No incoming requests.</div>}
+              {incoming.map(r => (
+                <div key={r.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                  <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">{r.display_name}</div>
+                    <div className="truncate text-xs text-slate-500">@{r.username}</div>
+                  </div>
+                  <button className="rounded-lg bg-bora-600 p-2 text-white hover:bg-bora-700" onClick={() => acceptRequest(r.id)} title="Accept"><Check size={14}/></button>
+                  <button className="rounded-lg bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300" onClick={() => rejectRequest(r.id)} title="Reject"><X size={14}/></button>
+                </div>
+              ))}
+              <div className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-slate-400">Outgoing requests</div>
+              {outgoing.length === 0 && <div className="p-3 text-sm text-slate-500">No outgoing requests.</div>}
+              {outgoing.map(r => (
+                <div key={r.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                  <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">{r.display_name}</div>
+                    <div className="truncate text-xs text-slate-500">Pending</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {tab === 'settings' && (
+            <div className="flex-1 overflow-y-auto p-4">
+              <div className="flex flex-col items-center text-center">
+                <div className="relative">
+                  <Avatar src={getAssetUrl(user?.avatar_url)} name={user?.display_name || 'U'} size="lg" />
+                  <label className="absolute bottom-0 right-0 cursor-pointer rounded-full bg-bora-600 p-2 text-white shadow hover:bg-bora-700">
+                    <ImageIcon size={14}/>
+                    <input type="file" accept="image/*" className="hidden" onChange={uploadAvatar} />
+                  </label>
+                </div>
+                <div className="mt-3 font-semibold">{user?.display_name}</div>
+                <div className="text-xs text-slate-500">@{user?.username}</div>
+              </div>
+              <form onSubmit={saveProfile} className="mt-6 space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Display name</label>
+                  <input name="displayName" className="input" defaultValue={user?.display_name} />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Status message</label>
+                  <input name="statusMessage" className="input" defaultValue={user?.status_message || ''} />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Bio</label>
+                  <textarea name="bio" className="input min-h-[90px]" defaultValue={user?.bio || ''} />
+                </div>
+                <button className="btn-primary w-full">Save profile</button>
+              </form>
+              <div className="mt-6 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Account</div>
+                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Mail size={14}/> {user?.email}</div>
+                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Phone size={14}/> {user?.phone}</div>
+                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><AtSign size={14}/> {user?.username}</div>
+              </div>
+              <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Blocked users</div>
+                {blockedUsers.length === 0 && <div className="text-sm text-slate-500">No blocked users.</div>}
+                {blockedUsers.map((b:any) => (
+                  <div key={b.id} className="mb-2 flex items-center justify-between gap-2 text-sm">
+                    <span className="truncate">{b.display_name} (@{b.username})</span>
+                    <button className="text-xs font-medium text-bora-600 hover:underline" onClick={() => unblock(b.blocked_id)}>Unblock</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </aside>
+
+        {/* Center column */}
+        <main className={`${mobileShowList ? 'hidden md:flex' : 'flex'} min-w-0 flex-1 flex-col`}>
+          {!active ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div className="rounded-3xl bg-bora-50 p-6 dark:bg-bora-950/30">
+                <LogoMark className="h-16 w-16" />
+              </div>
+              <h2 className="mt-6 text-2xl font-bold text-slate-900 dark:text-white">Welcome to BORA Messenger</h2>
+              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation or add a friend to start messaging. Your messages are delivered in real time.</p>
+              <button className="btn-primary mt-6" onClick={() => { setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden" onClick={() => setMobileShowList(true)}><ArrowLeft size={18}/></button>
+                  <Avatar src={convAvatar(active)} name={convTitle(active)} />
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900 dark:text-white">{convTitle(active)}</div>
+                    <div className="truncate text-xs text-slate-500">
+                      {typingLabel ? <span className="text-bora-600">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-green-600">Online</span> : (activeOther?.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'))}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation info" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto bg-slate-50/70 p-4 dark:bg-slate-950/30">
+                {loadingMessages && <div className="py-8 text-center text-sm text-slate-500">Loading messages...</div>}
+                {!loadingMessages && messages.length === 0 && <div className="py-10 text-center text-sm text-slate-500">No messages yet. Say hello!</div>}
+                {messages.map(m => {
+                  const mine = m.sender_id === user?.id;
+                  return (
+                    <div key={m.id} className={`mb-3 flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                      {!mine && <div className="mr-2 mt-auto"><Avatar src={getAssetUrl(m.sender_avatar)} name={m.sender_name || 'U'} size="sm" /></div>}
+                      <div className={`group max-w-[78%] ${mine ? 'items-end' : 'items-start'}`}>
+                        {active.type === 'group' && !mine && <div className="mb-1 px-1 text-[11px] font-medium text-slate-500">{m.sender_name}</div>}
+                        <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-bora-600 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-slate-800 dark:text-slate-100 rounded-bl-md border border-slate-100 dark:border-slate-700'}`}>
+                          {m.reply_to && (
+                            <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-white/60 bg-white/10 text-white/90' : 'border-bora-400 bg-slate-50 text-slate-500 dark:bg-slate-900/50 dark:text-slate-400'}`}>
+                              {m.reply_to.is_deleted ? 'Deleted message' : (m.reply_to.body || 'Attachment')}
+                            </div>
+                          )}
+                          {m.is_deleted ? (
+                            <p className={`text-sm italic ${mine ? 'text-white/80' : 'text-slate-400'}`}>This message was deleted</p>
+                          ) : (
+                            <>
+                              {m.body && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
+                              {m.attachments?.map(a => (
+                                <div key={a.id} className="mt-2">
+                                  {a.mime_type.startsWith('image/') ? (
+                                    <a href={getAssetUrl(a.file_path)!} target="_blank" rel="noreferrer">
+                                      <img src={getAssetUrl(a.file_path)!} alt={a.file_name} className="max-h-64 rounded-xl object-cover" />
+                                    </a>
+                                  ) : (
+                                    <a href={getAssetUrl(a.file_path)!} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
+                                      <Paperclip size={14}/> {a.file_name}
+                                    </a>
+                                  )}
+                                </div>
+                              ))}
+                            </>
+                          )}
+                          <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine ? 'text-white/75' : 'text-slate-400'}`}>
+                            {m.is_edited ? <span>edited</span> : null}
+                            <span>{formatTime(m.created_at)}</span>
+                            {mine && <CheckCheck size={13} className="opacity-80" />}
+                          </div>
+                        </div>
+                        {!m.is_deleted && (
+                          <div className={`mt-1 flex gap-1 opacity-0 transition group-hover:opacity-100 ${mine ? 'justify-end' : 'justify-start'}`}>
+                            <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Reply" onClick={() => { setReplyTo(m); setEditing(null); }}><Reply size={13}/></button>
+                            {mine && m.type === 'text' && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Edit" onClick={() => { setEditing(m); setText(m.body || ''); setReplyTo(null); }}><Edit3 size={13}/></button>}
+                            {mine && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Delete" onClick={async () => { await api.delete(`/conversations/${active.id}/messages/${m.id}`); }}><Trash2 size={13}/></button>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {(replyTo || editing) && (
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2 text-sm dark:border-slate-800 dark:bg-slate-900">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-bora-600">{editing ? 'Editing message' : `Replying to ${replyTo?.sender_name || 'message'}`}</div>
+                    <div className="truncate text-xs text-slate-500">{editing ? editing.body : replyTo?.body}</div>
+                  </div>
+                  <button onClick={() => { setReplyTo(null); setEditing(null); if (editing) setText(''); }} className="rounded p-1 text-slate-400 hover:text-slate-700"><X size={16}/></button>
+                </div>
+              )}
+              {file && (
+                <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2 text-sm dark:border-slate-800 dark:bg-slate-900">
+                  <div className="truncate text-xs text-slate-600 dark:text-slate-300">Attachment: {file.name}</div>
+                  <button onClick={() => setFile(null)} className="rounded p-1 text-slate-400 hover:text-slate-700"><X size={16}/></button>
+                </div>
+              )}
+
+              <form onSubmit={sendMessage} className="border-t border-slate-200 p-3 dark:border-slate-800">
+                <div className="flex items-end gap-2">
+                  <input ref={fileInputRef} type="file" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
+                  <button type="button" className="rounded-xl p-3 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach file"><Paperclip size={18}/></button>
+                  <textarea
+                    className="input max-h-36 min-h-[48px] flex-1 resize-y py-3"
+                    placeholder="Type a message..."
+                    value={text}
+                    onChange={e => handleTyping(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
+                    rows={1}
+                  />
+                  <button type="submit" className="btn-primary !px-4 !py-3" disabled={sending || (!text.trim() && !file)}>
+                    <Send size={18}/>
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+        </main>
+
+        {/* Right column */}
+        {active && showRight && (
+          <aside className="hidden w-[320px] flex-col border-l border-slate-200 dark:border-slate-800 xl:flex">
+            <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+              <h3 className="font-semibold text-slate-900 dark:text-white">Conversation info</h3>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <div className="flex flex-col items-center text-center">
+                <Avatar src={convAvatar(active)} name={convTitle(active)} size="lg" />
+                <div className="mt-3 font-semibold">{convTitle(active)}</div>
+                {active.type === 'direct' && activeOther && (
+                  <>
+                    <div className="text-sm text-slate-500">@{activeOther.username}</div>
+                    <div className="mt-2 text-sm text-slate-600 dark:text-slate-300">{activeOther.status_message || 'No status message'}</div>
+                    <div className="mt-3 flex items-center gap-2 text-xs">
+                      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 ${onlineIds.has(activeOther.id) ? 'bg-green-100 text-green-700 dark:bg-green-950/40 dark:text-green-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+                        <span className={`h-2 w-2 rounded-full ${onlineIds.has(activeOther.id) ? 'bg-green-500' : 'bg-slate-400'}`} />
+                        {onlineIds.has(activeOther.id) ? 'Online' : 'Offline'}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {active.type === 'group' && <div className="text-sm text-slate-500">{active.members.length} members</div>}
+              </div>
+
+              {active.type === 'group' && (
+                <div className="mt-6">
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Members</div>
+                  <div className="space-y-2">
+                    {active.members.map(m => (
+                      <div key={m.id} className="flex items-center gap-2">
+                        <Avatar src={getAssetUrl(m.avatar_url)} name={m.display_name} size="sm" />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium">{m.display_name}</div>
+                          <div className="truncate text-xs text-slate-500">@{m.username}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-6 space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Actions</div>
+                <button className="btn-secondary w-full !justify-start" onClick={() => toggleMute(active.id, !active.is_muted)}>
+                  <BellOff size={16}/> {active.is_muted ? 'Unmute conversation' : 'Mute conversation'}
+                </button>
+                {active.type === 'direct' && activeOther && (
+                  <button className="btn-secondary w-full !justify-start" onClick={() => blockUser(activeOther.id)}>
+                    <Ban size={16}/> Block user
+                  </button>
+                )}
+                <button className="btn-secondary w-full !justify-start !text-red-600 hover:!bg-red-50 dark:hover:!bg-red-950/20" onClick={() => deleteConversation(active.id)}>
+                  <Trash2 size={16}/> Delete conversation
+                </button>
+              </div>
+
+              <div className="mt-6">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Search in chat</div>
+                <div className="flex gap-2">
+                  <input className="input !py-2" placeholder="Search messages..." value={msgSearch} onChange={e => setMsgSearch(e.target.value)} onKeyDown={e => e.key==='Enter' && doMsgSearch()} />
+                  <button className="btn-secondary !px-3" onClick={doMsgSearch}><Search size={15}/></button>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {msgSearchResults.map(m => (
+                    <div key={m.id} className="rounded-lg bg-slate-50 p-2 text-xs dark:bg-slate-800">
+                      <div className="font-medium text-slate-700 dark:text-slate-200">{m.sender_name}</div>
+                      <div className="truncate text-slate-500">{m.body}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {notice && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-lg">
+          <span>{notice}</span>
+          <button onClick={() => setNotice('')} className="text-slate-300 hover:text-white"><X size={14}/></button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Avatar({ src, name, size = 'md' }: { src?: string | null; name: string; size?: 'sm' | 'md' | 'lg' }) {
+  const dims = size === 'lg' ? 'h-20 w-20 text-xl' : size === 'sm' ? 'h-8 w-8 text-xs' : 'h-10 w-10 text-sm';
+  const initials = name.split(' ').map(p => p[0]).slice(0, 2).join('').toUpperCase() || 'U';
+  if (src) return <img src={src} alt={name} className={`${dims} rounded-full object-cover bg-slate-200`} />;
+  return <div className={`${dims} inline-flex items-center justify-center rounded-full bg-gradient-to-br from-bora-400 to-bora-700 font-semibold text-white`}>{initials}</div>;
+}
+
+function formatTime(iso?: string | null) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
