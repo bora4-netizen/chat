@@ -132,7 +132,7 @@ conversationsRouter.get('/:id/messages', requireAuth, asyncHandler(async (req, r
   const before = req.query.before ? String(req.query.before) : null;
 
   let query = `SELECT m.id, m.conversation_id, m.sender_id, m.type, m.body, m.reply_to_id,
-                      m.is_edited, m.is_deleted, m.created_at, m.updated_at,
+                      m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id,
                       p.display_name as sender_name, p.avatar_url as sender_avatar
                FROM messages m
                JOIN user_profiles p ON p.user_id = m.sender_id
@@ -168,6 +168,7 @@ const sendSchema = z.object({
   body: z.string().max(5000).optional().default(''),
   type: z.enum(['text','image','file']).optional().default('text'),
   replyToId: z.string().uuid().optional().nullable(),
+  clientId: z.string().min(1).max(64).optional().nullable(),
 });
 conversationsRouter.post('/:id/messages', requireAuth, attachmentUpload.single('file'), asyncHandler(async (req, res) => {
   const me = req.user!.userId;
@@ -192,16 +193,44 @@ conversationsRouter.post('/:id/messages', requireAuth, attachmentUpload.single('
     body: req.body.body,
     type: req.body.type || (req.file ? (req.file.mimetype.startsWith('image/') ? 'image' : 'file') : 'text'),
     replyToId: req.body.replyToId || null,
+    clientId: req.body.clientId || null,
   });
   const body = (parsed.body || '').trim();
   if (!body && !req.file) return res.status(400).json({ message: 'Message cannot be empty.' });
 
+  // Idempotency: if this clientId was already created by this sender, return the existing message.
+  if (parsed.clientId) {
+    const [existing] = await pool.query<any[]>(
+      `SELECT id FROM messages WHERE sender_id = ? AND client_id = ? AND conversation_id = ? LIMIT 1`,
+      [me, parsed.clientId, convId]
+    );
+    if (existing[0]) {
+      const message = await getMessageById(existing[0].id);
+      return res.status(200).json({ message, duplicate: true });
+    }
+  }
+
   const msgId = newId();
   const type = req.file ? (req.file.mimetype.startsWith('image/') ? 'image' : 'file') : (parsed.type || 'text');
-  await pool.execute(
-    `INSERT INTO messages (id, conversation_id, sender_id, type, body, reply_to_id) VALUES (?, ?, ?, ?, ?, ?)`,
-    [msgId, convId, me, type, body || null, parsed.replyToId || null]
-  );
+  try {
+    await pool.execute(
+      `INSERT INTO messages (id, conversation_id, sender_id, type, body, reply_to_id, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [msgId, convId, me, type, body || null, parsed.replyToId || null, parsed.clientId || null]
+    );
+  } catch (err: any) {
+    // Race-safe idempotency: if duplicate client_id, return existing message
+    if (parsed.clientId && (err?.code === 'ER_DUP_ENTRY' || String(err?.message || '').includes('Duplicate'))) {
+      const [existing] = await pool.query<any[]>(
+        `SELECT id FROM messages WHERE sender_id = ? AND client_id = ? AND conversation_id = ? LIMIT 1`,
+        [me, parsed.clientId, convId]
+      );
+      if (existing[0]) {
+        const message = await getMessageById(existing[0].id);
+        return res.status(200).json({ message, duplicate: true });
+      }
+    }
+    throw err;
+  }
   if (req.file) {
     await pool.execute(
       `INSERT INTO message_attachments (id, message_id, file_name, file_path, mime_type, size_bytes) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -329,7 +358,7 @@ conversationsRouter.get('/:id/search', requireAuth, asyncHandler(async (req, res
 export async function getMessageById(messageId: string) {
   const [rows] = await pool.query<any[]>(
     `SELECT m.id, m.conversation_id, m.sender_id, m.type, m.body, m.reply_to_id,
-            m.is_edited, m.is_deleted, m.created_at, m.updated_at,
+            m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id,
             p.display_name as sender_name, p.avatar_url as sender_avatar
      FROM messages m
      JOIN user_profiles p ON p.user_id = m.sender_id

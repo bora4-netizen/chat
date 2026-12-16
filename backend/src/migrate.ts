@@ -18,13 +18,26 @@ async function main() {
   await adminConn.end();
 
   const conn = await mysql.createConnection({ host, port, user, password, database, multipleStatements: true, allowPublicKeyRetrieval: true });
-  const sqlPath = path.resolve(process.cwd(), 'migrations/001_init.sql');
-  const sql = fs.readFileSync(sqlPath, 'utf-8');
-  await conn.query(sql);
 
-  const sqlPath2 = path.resolve(process.cwd(), 'migrations/002_calls.sql');
-  const sql2 = fs.readFileSync(sqlPath2, 'utf-8');
-  await conn.query(sql2);
+  const migrationsDir = path.resolve(process.cwd(), 'migrations');
+  const files = fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort();
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
+    try {
+      await conn.query(sql);
+      console.log(`Applied ${file}`);
+    } catch (err: any) {
+      // Tolerate idempotent re-runs (duplicate column/index/table already exists)
+      const code = err?.code;
+      const msg = String(err?.message || '');
+      if (code === 'ER_DUP_FIELDNAME' || code === 'ER_DUP_KEYNAME' || code === 'ER_TABLE_EXISTS_ERROR' || msg.includes('Duplicate column') || msg.includes('already exists')) {
+        console.log(`Skipped ${file} (already applied)`);
+      } else {
+        throw err;
+      }
+    }
+  }
+
   await conn.end();
   console.log('Migration completed successfully.');
 }

@@ -18,6 +18,7 @@ export interface Message {
   type: 'text' | 'image' | 'file' | 'system';
   body: string | null;
   reply_to_id?: string | null;
+  client_id?: string | null;
   is_edited: number;
   is_deleted: number;
   created_at: string;
@@ -26,6 +27,10 @@ export interface Message {
   sender_avatar?: string | null;
   attachments?: Attachment[];
   reply_to?: { id: string; body: string | null; sender_id: string; is_deleted: number } | null;
+  // Local-only offline fields
+  _pending?: boolean;
+  _failed?: boolean;
+  _error?: string;
 }
 
 export interface Attachment {
@@ -34,6 +39,8 @@ export interface Attachment {
   file_path: string;
   mime_type: string;
   size_bytes: number;
+  _local?: boolean;
+  _localUrl?: string;
 }
 
 export interface Conversation {

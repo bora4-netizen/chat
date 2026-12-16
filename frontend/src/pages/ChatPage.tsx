@@ -4,10 +4,14 @@ import { useTheme } from '../context/ThemeContext';
 import { api, getAssetUrl } from '../lib/api';
 import { getSocket, connectSocket, onCallIncoming, offCallIncoming, onCallRinging, offCallRinging, onCallAccepted, offCallAccepted, onCallRejected, offCallRejected, onCallEnded, offCallEnded, onCallMissed, offCallMissed, onCallBusy, offCallBusy, onCallOffer, offCallOffer, onCallAnswer, offCallAnswer, onCallIceCandidate, offCallIceCandidate, emitCallOffer, emitCallAnswer, emitCallIceCandidate } from '../lib/socket';
 import type { Conversation, FriendRequest, Message, User } from '../types';
+import { onNetworkChange } from '../lib/pwa';
+import { cacheConversations, getCachedConversations, cacheMessages, getCachedMessages, addToOutbox, getOutboxItems, upsertMessage, deleteMessageLocal, removeFromOutbox } from '../lib/offlineDb';
+import { syncOutbox, onSyncChange, retryFailedOutboxItem } from '../lib/offlineSync';
 import { LogoMark } from '../components/Logo';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
-  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play
+  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play,
+  Wifi, WifiOff, Clock, AlertCircle, RefreshCw
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
@@ -39,6 +43,8 @@ export function ChatPage() {
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
+  const [isOnlineState, setIsOnlineState] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [pendingCount, setPendingCount] = useState(0);
   const [showGroup, setShowGroup] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -71,18 +77,30 @@ export function ChatPage() {
   }
   const activeOther = otherMember(active);
 
+  async function refreshPendingCount() {
+    try {
+      const items = await getOutboxItems();
+      setPendingCount(items.filter(i => i.status === 'pending' || i.status === 'failed').length);
+    } catch { /* ignore */ }
+  }
+
   async function loadConversations() {
-    const res = await api.get('/conversations');
-    setConversations(res.data.conversations);
+    try {
+      const res = await api.get('/conversations');
+      const list = res.data.conversations || [];
+      setConversations(list);
+      cacheConversations(list).catch(() => {});
+    } catch (err) {
+      // Offline fallback
+      const cached = await getCachedConversations().catch(() => []);
+      if (cached.length > 0) setConversations(cached as any);
+    }
   }
   async function loadFriends() {
-    const res = await api.get('/friends');
-    setFriends(res.data.friends);
+    try { const res = await api.get('/friends'); setFriends(res.data.friends); } catch { /* offline */ }
   }
   async function loadRequests() {
-    const res = await api.get('/friends/requests');
-    setIncoming(res.data.incoming);
-    setOutgoing(res.data.outgoing);
+    try { const res = await api.get('/friends/requests'); setIncoming(res.data.incoming); setOutgoing(res.data.outgoing); } catch { /* offline */ }
   }
   async function loadOnline() {
     const res = await api.get('/presence/online');
@@ -259,15 +277,124 @@ export function ChatPage() {
     loadOnline().catch(() => {});
     loadBlocked().catch(() => {});
     requestNotificationPermission();
+    refreshPendingCount();
   }, []);
+
+  // Online/offline + sync
+  useEffect(() => {
+    const off = onNetworkChange(async (online) => {
+      setIsOnlineState(online);
+      if (online) {
+        setNotice('Back online. Syncing pending messages...');
+        try {
+          const res = await syncOutbox();
+          await refreshPendingCount();
+          if (activeId) await loadMessagesForConversation(activeId);
+          await loadConversations();
+          if (res.synced > 0) setNotice(`Synced ${res.synced} pending message${res.synced === 1 ? '' : 's'}.`);
+          else if (res.failed > 0) setNotice('Some pending messages could not be sent.');
+          else setNotice('');
+        } catch {
+          await refreshPendingCount();
+        }
+      } else {
+        setNotice('You are offline. Messages you send will be queued.');
+      }
+    });
+    const unsubSync = onSyncChange(() => { refreshPendingCount(); if (activeId) loadMessagesForConversation(activeId); });
+    // Try syncing on mount (in case there were pending items from a previous session)
+    if (navigator.onLine) { syncOutbox().then(() => { refreshPendingCount(); if (activeId) loadMessagesForConversation(activeId); }).catch(() => {}); }
+    return () => { off(); unsubSync(); };
+  }, [activeId]);
+
+  async function loadMessagesForConversation(conversationId: string) {
+    setLoadingMessages(true);
+    try {
+      const res = await api.get(`/conversations/${conversationId}/messages`);
+      const serverMessages = res.data.messages || [];
+      await cacheMessages(conversationId, serverMessages).catch(() => {});
+      // Clean outbox items that are already confirmed on server
+      const serverClientIds = new Set(serverMessages.map((m: any) => m.client_id).filter(Boolean));
+      if (serverClientIds.size > 0) {
+        const outboxAll = await getOutboxItems().catch(() => []);
+        for (const oi of outboxAll) {
+          if (serverClientIds.has(oi.clientId)) {
+            await removeFromOutbox(oi.clientId).catch(() => {});
+            await deleteMessageLocal(oi.clientId).catch(() => {});
+          }
+        }
+      }
+      // merge any pending outbox messages for this conversation
+      const outbox = await getOutboxItems().catch(() => []);
+      const pendingForConv = outbox.filter(i => i.conversationId === conversationId);
+      const pendingMsgs = pendingForConv.map(item => ({
+        id: item.clientId,
+        client_id: item.clientId,
+        conversation_id: item.conversationId,
+        sender_id: user?.id,
+        type: item.attachment ? (item.attachment.type.startsWith('image/') ? 'image' : 'file') : 'text',
+        body: item.body || null,
+        reply_to_id: item.replyToId || null,
+        is_edited: 0,
+        is_deleted: 0,
+        created_at: item.createdAt,
+        updated_at: item.createdAt,
+        sender_name: user?.display_name,
+        sender_avatar: user?.avatar_url || null,
+        attachments: item.attachment ? [{ id: `local-att-${item.clientId}`, file_name: item.attachment.name, file_path: '', mime_type: item.attachment.type, size_bytes: item.attachment.data.byteLength, _local: true }] : [],
+        _pending: item.status === 'pending',
+        _failed: item.status === 'failed',
+        _error: item.lastError,
+      } as any));
+      const merged = [...serverMessages];
+      for (const pm of pendingMsgs) {
+        if (!merged.some((m: any) => m.id === pm.id || (m.client_id && m.client_id === pm.client_id))) {
+          merged.push(pm);
+        }
+      }
+      merged.sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      setMessages(merged);
+      scrollToBottom();
+    } catch (err) {
+      // Offline fallback: load from cache
+      const cached = await getCachedMessages(conversationId).catch(() => []);
+      // also merge pending outbox
+      const outbox = await getOutboxItems().catch(() => []);
+      const pendingForConv = outbox.filter(i => i.conversationId === conversationId);
+      const pendingMsgs = pendingForConv.map(item => ({
+        id: item.clientId,
+        client_id: item.clientId,
+        conversation_id: item.conversationId,
+        sender_id: user?.id,
+        type: item.attachment ? (item.attachment.type.startsWith('image/') ? 'image' : 'file') : 'text',
+        body: item.body || null,
+        reply_to_id: item.replyToId || null,
+        is_edited: 0,
+        is_deleted: 0,
+        created_at: item.createdAt,
+        updated_at: item.createdAt,
+        sender_name: user?.display_name,
+        sender_avatar: user?.avatar_url || null,
+        attachments: item.attachment ? [{ id: `local-att-${item.clientId}`, file_name: item.attachment.name, file_path: '', mime_type: item.attachment.type, size_bytes: item.attachment.data.byteLength, _local: true }] : [],
+        _pending: item.status === 'pending',
+        _failed: item.status === 'failed',
+        _error: item.lastError,
+      } as any));
+      const merged = [...(cached as any[])];
+      for (const pm of pendingMsgs) {
+        if (!merged.some((m: any) => m.id === pm.id || (m.client_id && m.client_id === pm.client_id))) merged.push(pm);
+      }
+      merged.sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      setMessages(merged);
+      scrollToBottom();
+    } finally {
+      setLoadingMessages(false);
+    }
+  }
 
   useEffect(() => {
     if (!activeId) return;
-    setLoadingMessages(true);
-    api.get(`/conversations/${activeId}/messages`).then(res => {
-      setMessages(res.data.messages);
-      scrollToBottom();
-    }).finally(() => setLoadingMessages(false));
+    loadMessagesForConversation(activeId);
     api.post(`/conversations/${activeId}/read`).then(() => loadConversations()).catch(() => {});
     getSocket()?.emit('conversation:join', { conversationId: activeId });
     setMsgSearch(''); setMsgSearchResults([]);
@@ -283,7 +410,7 @@ export function ChatPage() {
     const socket = getSocket();
     if (!socket) return;
 
-    const onNew = ({ message }: { message: Message }) => {
+    const onNew = ({ message }: { message: any }) => {
       const isActiveConv = message.conversation_id === activeId;
       const isHidden = document.hidden;
       if (!isActiveConv || isHidden) {
@@ -305,16 +432,32 @@ export function ChatPage() {
         }
       }
       if (message.conversation_id === activeId) {
-        setMessages(prev => prev.some(m => m.id === message.id) ? prev : [...prev, message]);
+        setMessages(prev => {
+          // dedupe by server id or client_id
+          if (prev.some(m => m.id === message.id)) return prev;
+          if (message.client_id && prev.some((m: any) => m.id === message.client_id || m.client_id === message.client_id)) {
+            // replace local pending with server message
+            return prev.map((m: any) => (m.id === message.client_id || m.client_id === message.client_id) ? message : m);
+          }
+          return [...prev, message];
+        });
+        // if this was our own message synced from another tab/device, clean local outbox copy
+        if (message.client_id) {
+          deleteMessageLocal(message.client_id).catch(() => {});
+          if (message.sender_id === user?.id) removeFromOutbox(message.client_id).catch(() => {});
+        }
         if (message.sender_id !== user?.id) {
           api.post(`/conversations/${message.conversation_id}/read`).catch(() => {});
           socket.emit('messages:read', { conversationId: message.conversation_id });
         }
       }
+      // cache incoming message
+      upsertMessage({ ...message, _pending: false, _failed: false }).catch(() => {});
       loadConversations();
     };
     const onUpdated = ({ message }: { message: Message }) => {
       setMessages(prev => prev.map(m => m.id === message.id ? message : m));
+      upsertMessage({ ...(message as any), _pending: false, _failed: false }).catch(() => {});
       loadConversations();
     };
     const onRead = ({ conversationId, userId: readerId }: any) => {
@@ -421,6 +564,13 @@ export function ChatPage() {
     socket.on('call:answer', onCallAnswerHandler);
     socket.on('call:ice-candidate', onCallIceCandidateHandler);
 
+    const onConnect = () => {
+      loadConversations().catch(() => {});
+      if (activeId) loadMessagesForConversation(activeId).catch(() => {});
+      if (navigator.onLine) syncOutbox().then(() => refreshPendingCount()).catch(() => {});
+    };
+    socket.on('connect', onConnect);
+
     if (notificationPermission === 'granted') {
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
@@ -446,6 +596,7 @@ export function ChatPage() {
       socket.off('call:offer', onCallOfferHandler);
       socket.off('call:answer', onCallAnswerHandler);
       socket.off('call:ice-candidate', onCallIceCandidateHandler);
+      socket.off('connect', onConnect);
       document.removeEventListener('visibilitychange', () => {});
     };
   }, [activeId, user?.id]);
@@ -477,29 +628,90 @@ export function ChatPage() {
     typingTimer.current = setTimeout(() => socket.emit('typing:stop', { conversationId: activeId }), 1200);
   }
 
+  function makeClientId() {
+    if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+    return 'cid-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+  }
+
   async function sendMessage(e?: React.FormEvent) {
     e?.preventDefault();
     if (!activeId || sending) return;
     if (!text.trim() && !file) return;
     if (editing) {
-      await api.patch(`/conversations/${activeId}/messages/${editing.id}`, { body: text.trim() });
-      setEditing(null);
-      setText('');
+      if (!navigator.onLine) { setNotice('Editing messages requires an internet connection.'); return; }
+      try {
+        await api.patch(`/conversations/${activeId}/messages/${editing.id}`, { body: text.trim() });
+        setEditing(null);
+        setText('');
+      } catch (err: any) {
+        setNotice(err?.response?.data?.message || 'Failed to edit message.');
+      }
       return;
     }
-    setSending(true);
+
+    const clientId = makeClientId();
+    const body = text.trim();
+    const replyToId = replyTo?.id || null;
+    const createdAt = new Date().toISOString();
+    const attachmentData = file ? await file.arrayBuffer() : null;
+    const attachmentMeta = file ? { name: file.name, type: file.type || 'application/octet-stream', data: attachmentData as ArrayBuffer } : null;
+
+    const localMessage: any = {
+      id: clientId,
+      client_id: clientId,
+      conversation_id: activeId,
+      sender_id: user?.id,
+      type: file ? (file.type.startsWith('image/') ? 'image' : 'file') : 'text',
+      body: body || null,
+      reply_to_id: replyToId,
+      is_edited: 0,
+      is_deleted: 0,
+      created_at: createdAt,
+      updated_at: createdAt,
+      sender_name: user?.display_name,
+      sender_avatar: user?.avatar_url || null,
+      attachments: file ? [{ id: `local-att-${clientId}`, file_name: file.name, file_path: '', mime_type: file.type || 'application/octet-stream', size_bytes: file.size, _local: true, _localUrl: URL.createObjectURL(file) }] : [],
+      reply_to: replyTo ? { id: replyTo.id, body: replyTo.body, sender_id: replyTo.sender_id, is_deleted: replyTo.is_deleted } : null,
+      _pending: true,
+      _failed: false,
+    };
+
+    // Persist to outbox + local message store first (never lose)
     try {
-      const form = new FormData();
-      form.append('body', text.trim());
-      if (replyTo) form.append('replyToId', replyTo.id);
-      if (file) form.append('file', file);
-      await api.post(`/conversations/${activeId}/messages`, form);
-      setText(''); setReplyTo(null); setFile(null);
-      getSocket()?.emit('typing:stop', { conversationId: activeId });
-    } catch (err: any) {
-      setNotice(err?.response?.data?.message || 'Failed to send message.');
-    } finally {
-      setSending(false);
+      await addToOutbox({
+        clientId,
+        conversationId: activeId,
+        body,
+        replyToId,
+        createdAt,
+        status: 'pending',
+        attempts: 0,
+        attachment: attachmentMeta,
+      });
+      await upsertMessage({ ...localMessage });
+    } catch (err) {
+      console.error('Failed to persist offline message', err);
+      setNotice('Could not save message locally. Please try again.');
+      return;
+    }
+
+    // Optimistic UI update
+    setMessages(prev => [...prev, localMessage]);
+    setText(''); setReplyTo(null); setFile(null);
+    getSocket()?.emit('typing:stop', { conversationId: activeId });
+    await refreshPendingCount();
+    scrollToBottom();
+
+    // Try to sync now if online
+    if (navigator.onLine) {
+      syncOutbox().then(async () => {
+        await refreshPendingCount();
+        // reload messages to replace pending with server versions
+        if (activeId) await loadMessagesForConversation(activeId);
+        loadConversations().catch(() => {});
+      }).catch(() => { refreshPendingCount(); });
+    } else {
+      setNotice('Offline. Message queued and will send automatically when connection returns.');
     }
   }
 
@@ -624,7 +836,18 @@ export function ChatPage() {
                 <LogoMark className="h-10 w-10" />
                 <div>
                   <div className="font-bold text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
-                  <div className="text-xs text-slate-500">{user?.display_name}</div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span className="truncate">{user?.display_name}</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${isOnlineState ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'}`}>
+                      {isOnlineState ? <Wifi size={10} /> : <WifiOff size={10} />}
+                      {isOnlineState ? 'Online' : 'Offline'}
+                    </span>
+                    {pendingCount > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" title="Pending messages waiting to sync">
+                        <Clock size={10} /> {pendingCount} pending
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
               <div className="flex items-center gap-1">
@@ -876,38 +1099,58 @@ export function ChatPage() {
                           ) : (
                             <>
                               {m.body && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
-                              {m.attachments?.map(a => (
+                              {m.attachments?.map(a => {
+                                const src = (a as any)._localUrl || getAssetUrl(a.file_path) || '';
+                                return (
                                 <div key={a.id} className="mt-2 relative group">
                                   {a.mime_type.startsWith('image/') ? (
                                     <>
-                                      <button onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'image' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>
-                                      <img src={getAssetUrl(a.file_path)!} alt={a.file_name} className="max-h-64 rounded-xl object-cover cursor-pointer" onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'image' })} />
+                                      {src && <button onClick={() => setMediaViewer({ url: src, type: 'image' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>}
+                                      {src ? <img src={src} alt={a.file_name} className="max-h-64 rounded-xl object-cover cursor-pointer" onClick={() => setMediaViewer({ url: src, type: 'image' })} /> : <div className="text-xs opacity-80">Image (pending upload)</div>}
                                     </>
                                   ) : a.mime_type.startsWith('video/') ? (
                                     <>
-                                      <button onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'video' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>
-                                      <video src={getAssetUrl(a.file_path)!} className="max-h-64 rounded-xl object-cover cursor-pointer" controls onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'video' })} />
+                                      {src && <button onClick={() => setMediaViewer({ url: src, type: 'video' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>}
+                                      {src ? <video src={src} className="max-h-64 rounded-xl object-cover cursor-pointer" controls /> : <div className="text-xs opacity-80">Video (pending upload)</div>}
                                     </>
                                   ) : (
-                                    <a href={getAssetUrl(a.file_path)!} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
+                                    src ? <a href={src} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
                                       <Paperclip size={14}/> {a.file_name}
-                                    </a>
+                                    </a> : <div className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}><Paperclip size={14}/> {a.file_name} <span className="text-[10px] opacity-70">(pending)</span></div>
                                   )}
                                 </div>
-                              ))}
+                              ); })}
                             </>
                           )}
                           <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine ? 'text-white/75' : 'text-slate-400'}`}>
                             {m.is_edited ? <span>edited</span> : null}
+                            {(m as any)._failed ? <span className="text-red-200 font-semibold">Failed</span> : (m as any)._pending ? <span>Pending</span> : null}
                             <span>{formatTime(m.created_at)}</span>
-                            {mine && <CheckCheck size={13} className="opacity-80" />}
+                            {mine && !((m as any)._pending || (m as any)._failed) && <CheckCheck size={13} className="opacity-80" />}
+                            {mine && (m as any)._pending && <Clock size={12} className="opacity-80" />}
+                            {mine && (m as any)._failed && <AlertCircle size={12} className="text-red-200" />}
                           </div>
+                          {mine && (m as any)._failed && (
+                            <div className="mt-1 flex justify-end">
+                              <button
+                                className={`text-[10px] underline ${mine ? 'text-white/80 hover:text-white' : 'text-red-500'}`}
+                                onClick={async () => {
+                                  try {
+                                    await retryFailedOutboxItem(m.id);
+                                    await refreshPendingCount();
+                                    if (activeId) await loadMessagesForConversation(activeId);
+                                  } catch { /* ignore */ }
+                                }}
+                              >Retry send</button>
+                            </div>
+                          )}
                         </div>
                         {!m.is_deleted && (
                           <div className={`mt-1 flex gap-1 opacity-0 transition group-hover:opacity-100 ${mine ? 'justify-end' : 'justify-start'}`}>
-                            <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Reply" onClick={() => { setReplyTo(m); setEditing(null); }}><Reply size={13}/></button>
-                            {mine && m.type === 'text' && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Edit" onClick={() => { setEditing(m); setText(m.body || ''); setReplyTo(null); }}><Edit3 size={13}/></button>}
-                            {mine && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Delete" onClick={async () => { await api.delete(`/conversations/${active.id}/messages/${m.id}`); }}><Trash2 size={13}/></button>}
+                            {!((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Reply" onClick={() => { setReplyTo(m); setEditing(null); }}><Reply size={13}/></button>}
+                            {mine && m.type === 'text' && !((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Edit" onClick={() => { setEditing(m); setText(m.body || ''); setReplyTo(null); }}><Edit3 size={13}/></button>}
+                            {mine && !((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Delete" onClick={async () => { await api.delete(`/conversations/${active.id}/messages/${m.id}`); }}><Trash2 size={13}/></button>}
+                            {mine && (m as any)._failed && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Discard failed message" onClick={async () => { await deleteMessageLocal(m.id); await removeFromOutbox(m.id).catch(()=>{}); setMessages(prev => prev.filter(x => x.id !== m.id)); refreshPendingCount(); }}><Trash2 size={13}/></button>}
                           </div>
                         )}
                       </div>
