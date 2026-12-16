@@ -21,6 +21,10 @@ async function main() {
   const sqlPath = path.resolve(process.cwd(), 'migrations/001_init.sql');
   const sql = fs.readFileSync(sqlPath, 'utf-8');
   await conn.query(sql);
+
+  const sqlPath2 = path.resolve(process.cwd(), 'migrations/002_calls.sql');
+  const sql2 = fs.readFileSync(sqlPath2, 'utf-8');
+  await conn.query(sql2);
   await conn.end();
   console.log('Migration completed successfully.');
 }

@@ -4,9 +4,11 @@ import { env } from '../config/env.js';
 import { verifyToken } from '../utils/auth.js';
 import { pool } from '../config/db.js';
 import { isConversationMember } from '../services/conversations.js';
+import { newId } from '../utils/auth.js';
 
 let io: Server | null = null;
 const onlineUsers = new Map<string, Set<string>>(); // userId -> socketIds
+const activeCalls = new Map<string, { callerId: string; calleeId: string; conversationId: string; callId: string; type: string; status: string }>(); // callId -> call info
 
 export function initSocket(httpServer: HttpServer) {
   io = new Server(httpServer, {
@@ -63,7 +65,146 @@ export function initSocket(httpServer: HttpServer) {
       socket.to(`conv:${conversationId}`).emit('messages:read', { conversationId, userId, readAt: new Date().toISOString() });
     });
 
+    // --- Call signaling ---
+
+    socket.on('call:start', async (payload: { conversationId: string; calleeId: string; type: string }) => {
+      const callerId = userId;
+      const { conversationId, calleeId, type } = payload;
+
+      if (!conversationId || !calleeId || !type) return;
+      if (calleeId === callerId) return;
+      if (!(await isConversationMember(conversationId, callerId))) return;
+      if (!(await isConversationMember(conversationId, calleeId))) return;
+
+      // Check if callee is already in an active call
+      const calleeInCall = Array.from(activeCalls.values()).find(c => c.calleeId === calleeId || c.callerId === calleeId);
+      if (calleeInCall) {
+        socket.emit('call:busy', { conversationId, callId: calleeInCall.callId, reason: 'User is already in a call.' });
+        return;
+      }
+
+      // Check if caller is already in an active call
+      const callerInCall = Array.from(activeCalls.values()).find(c => c.callerId === callerId || c.calleeId === callerId);
+      if (callerInCall) {
+        socket.emit('call:busy', { conversationId, callId: callerInCall.callId, reason: 'You are already in a call.' });
+        return;
+      }
+
+      const callId = newId();
+      activeCalls.set(callId, { callerId, calleeId, conversationId, callId, type, status: 'ringing' });
+
+      // Save call record as ringing
+      await pool.execute(
+        `INSERT INTO calls (id, conversation_id, caller_id, callee_id, type, status) VALUES (?, ?, ?, ?, ?, 'ringing')`,
+        [callId, conversationId, callerId, calleeId, type]
+      );
+
+      // Notify callee
+      io?.to(`user:${calleeId}`).emit('call:incoming', {
+        callId,
+        conversationId,
+        callerId,
+        type,
+        callerName: '', // will be filled by frontend from profile
+        startedAt: new Date().toISOString(),
+      });
+
+      // Notify caller that call is ringing
+      socket.emit('call:ringing', { callId, calleeId, conversationId, type });
+    });
+
+    socket.on('call:accept', async (payload: { callId: string }) => {
+      const { callId } = payload;
+      const call = activeCalls.get(callId);
+      if (!call || call.calleeId !== userId) return;
+
+      // Update call status
+      await pool.execute(`UPDATE calls SET status = 'answered', answered_at = NOW() WHERE id = ? AND status = 'ringing'`, [callId]);
+      call.status = 'answered';
+
+      // Notify both parties
+      io?.to(`user:${call.callerId}`).emit('call:accepted', { callId, conversationId: call.conversationId, type: call.type });
+      io?.to(`user:${call.calleeId}`).emit('call:accepted', { callId, conversationId: call.conversationId, type: call.type });
+    });
+
+    socket.on('call:reject', async (payload: { callId: string }) => {
+      const { callId } = payload;
+      const call = activeCalls.get(callId);
+      if (!call || call.calleeId !== userId) return;
+
+      await pool.execute(`UPDATE calls SET status = 'rejected', ended_at = NOW() WHERE id = ? AND status = 'ringing'`, [callId]);
+      activeCalls.delete(callId);
+
+      io?.to(`user:${call.callerId}`).emit('call:rejected', { callId, conversationId: call.conversationId });
+    });
+
+    socket.on('call:end', async (payload: { callId: string }) => {
+      const { callId } = payload;
+      const call = activeCalls.get(callId);
+      if (!call) return;
+
+      const now = new Date();
+      const startedAt = new Date(); // We don't store started_at in memory easily, compute duration if answered
+      let durationSeconds = 0;
+      if (call.status === 'answered') {
+        // We'll compute duration from DB answered_at if needed; for now set 0
+        durationSeconds = 0;
+      }
+
+      await pool.execute(
+        `UPDATE calls SET status = 'ended', ended_at = NOW(), duration_seconds = ? WHERE id = ?`,
+        [durationSeconds, callId]
+      );
+      activeCalls.delete(callId);
+
+      io?.to(`user:${call.callerId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+      io?.to(`user:${call.calleeId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+    });
+
+    socket.on('call:missed', async (payload: { callId: string }) => {
+      const { callId } = payload;
+      const call = activeCalls.get(callId);
+      if (!call) return;
+
+      await pool.execute(`UPDATE calls SET status = 'missed', ended_at = NOW() WHERE id = ? AND status = 'ringing'`, [callId]);
+      activeCalls.delete(callId);
+
+      io?.to(`user:${call.callerId}`).emit('call:missed', { callId, conversationId: call.conversationId });
+      io?.to(`user:${call.calleeId}`).emit('call:missed', { callId, conversationId: call.conversationId });
+    });
+
+    // WebRTC signaling relay
+    socket.on('call:offer', (payload: { callId: string; sdp: string; to: string }) => {
+      const call = activeCalls.get(payload.callId);
+      if (!call) return;
+      const target = payload.to || (userId === call.callerId ? call.calleeId : call.callerId);
+      io?.to(`user:${target}`).emit('call:offer', { callId: payload.callId, sdp: payload.sdp, from: userId });
+    });
+
+    socket.on('call:answer', (payload: { callId: string; sdp: string; to: string }) => {
+      const call = activeCalls.get(payload.callId);
+      if (!call) return;
+      const target = payload.to || (userId === call.callerId ? call.calleeId : call.callerId);
+      io?.to(`user:${target}`).emit('call:answer', { callId: payload.callId, sdp: payload.sdp, from: userId });
+    });
+
+    socket.on('call:ice-candidate', (payload: { callId: string; candidate: string; to: string }) => {
+      const call = activeCalls.get(payload.callId);
+      if (!call) return;
+      const target = payload.to || (userId === call.callerId ? call.calleeId : call.callerId);
+      io?.to(`user:${target}`).emit('call:ice-candidate', { callId: payload.callId, candidate: payload.candidate, from: userId });
+    });
+
     socket.on('disconnect', async () => {
+      // End any active calls this user is part of
+      const userCalls = Array.from(activeCalls.entries()).filter(([, c]) => c.callerId === userId || c.calleeId === userId);
+      for (const [callId, call] of userCalls) {
+        await pool.execute(`UPDATE calls SET status = 'ended', ended_at = NOW() WHERE id = ?`, [callId]);
+        activeCalls.delete(callId);
+        io?.to(`user:${call.callerId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+        io?.to(`user:${call.calleeId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+      }
+
       removeOnline(userId, socket.id);
       if (!isOnline(userId)) {
         await pool.execute(`UPDATE users SET last_seen_at = NOW() WHERE id = ?`, [userId]);

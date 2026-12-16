@@ -60,3 +60,23 @@ miscRouter.post('/notifications/read-all', requireAuth, asyncHandler(async (req,
 miscRouter.get('/presence/online', requireAuth, asyncHandler(async (_req, res) => {
   res.json({ userIds: getOnlineUserIds() });
 }));
+
+// Call history
+miscRouter.get('/calls', requireAuth, asyncHandler(async (req, res) => {
+  const userId = req.user!.userId;
+  const limit = Math.min(Number(req.query.limit) || 50, 100);
+  const [rows] = await pool.query<any[]>(
+    `SELECT c.id, c.conversation_id, c.caller_id, c.callee_id, c.type, c.status,
+            c.started_at, c.answered_at, c.ended_at, c.duration_seconds,
+            p_caller.display_name as caller_name, p_caller.avatar_url as caller_avatar,
+            p_callee.display_name as callee_name, p_callee.avatar_url as callee_avatar
+     FROM calls c
+     JOIN user_profiles p_caller ON p_caller.user_id = c.caller_id
+     JOIN user_profiles p_callee ON p_callee.user_id = c.callee_id
+     WHERE c.caller_id = ? OR c.callee_id = ?
+     ORDER BY c.started_at DESC
+     LIMIT ?`,
+    [userId, userId, limit]
+  );
+  res.json({ calls: rows });
+}));

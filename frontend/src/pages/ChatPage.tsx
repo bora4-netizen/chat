@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { api, getAssetUrl } from '../lib/api';
-import { getSocket } from '../lib/socket';
+import { getSocket, connectSocket, onCallIncoming, offCallIncoming, onCallRinging, offCallRinging, onCallAccepted, offCallAccepted, onCallRejected, offCallRejected, onCallEnded, offCallEnded, onCallMissed, offCallMissed, onCallBusy, offCallBusy, onCallOffer, offCallOffer, onCallAnswer, offCallAnswer, onCallIceCandidate, offCallIceCandidate, emitCallOffer, emitCallAnswer, emitCallIceCandidate } from '../lib/socket';
 import type { Conversation, FriendRequest, Message, User } from '../types';
 import { LogoMark } from '../components/Logo';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
-  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Video
+  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
@@ -46,6 +46,21 @@ export function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Call state
+  const [callState, setCallState] = useState<'idle' | 'incoming' | 'active'>('idle');
+  const [callData, setCallData] = useState<any>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const [peerConnection, setPeerConnection] = useState<RTCPeerConnection | null>(null);
+  const [callStartTime, setCallStartTime] = useState<number>(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isVideoOff, setIsVideoOff] = useState(false);
+  const [callDuration, setCallDuration] = useState(0);
+  const durationTimer = useRef<any>(null);
+  const [incomingCallAudio, setIncomingCallAudio] = useState<HTMLAudioElement | null>(null);
   const [mediaViewer, setMediaViewer] = useState<{ url: string; type: string } | null>(null);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId) || null, [conversations, activeId]);
@@ -77,6 +92,158 @@ export function ChatPage() {
   async function loadBlocked() {
     const res = await api.get('/blocks');
     setBlockedUsers(res.data.blocked || []);
+  }
+
+  // --- Call functions ---
+
+  async function startCall(type: 'voice' | 'video') {
+    if (!activeOther) return;
+    const me = user?.id;
+    const socket = getSocket();
+    if (!socket) return;
+
+    // Emit call start via socket
+    socket.emit('call:start', {
+      conversationId: active!.id,
+      calleeId: activeOther.id,
+      type,
+    });
+  }
+
+  async function acceptIncomingCall() {
+    const socket = getSocket();
+    if (!socket || !callData) return;
+    socket.emit('call:accept', { callId: callData.id });
+    await initCallMedia(callData.type === 'video');
+    setCallState('active');
+    setCallStartTime(Date.now());
+    startDurationTimer();
+    if (incomingCallAudio) { incomingCallAudio.pause(); incomingCallAudio.remove(); setIncomingCallAudio(null); }
+  }
+
+  async function declineIncomingCall() {
+    const socket = getSocket();
+    if (!socket || !callData) return;
+    socket.emit('call:reject', { callId: callData.id });
+    setCallState('idle');
+    setCallData(null);
+    if (incomingCallAudio) { incomingCallAudio.pause(); incomingCallAudio.remove(); setIncomingCallAudio(null); }
+  }
+
+  async function endCall() {
+    const socket = getSocket();
+    if (!socket || !callData) return;
+    socket.emit('call:end', { callId: callData.id });
+    cleanupCall();
+    setCallState('idle');
+    setCallData(null);
+  }
+
+  async function initCallMedia(enableVideo: boolean) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: enableVideo,
+      });
+      setLocalStream(stream);
+      if (enableVideo && !isVideoOff) {
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) videoTrack.enabled = !isVideoOff;
+      }
+      if (isMuted) {
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) audioTrack.enabled = false;
+      }
+    } catch (err) {
+      console.error('Failed to access media devices:', err);
+      setNotice('Camera/microphone access denied.');
+    }
+  }
+
+  async function startPeerConnection(isInitiator: boolean, callId: string) {
+    const configuration = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+      ],
+    };
+    const pc = new RTCPeerConnection(configuration);
+
+    if (localStream) {
+      localStream.getTracks().forEach(track => pc.addTrack(track, localStream!));
+    }
+
+    pc.ontrack = (event) => {
+      const [remoteTrack] = event.streams[0]?.getTracks() || [];
+      if (remoteTrack) {
+        const rs = new MediaStream();
+        rs.addTrack(remoteTrack);
+        setRemoteStream(rs);
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        const target = isInitiator ? callData?.callee_id : callData?.caller_id;
+        emitCallIceCandidate(callId, JSON.stringify(event.candidate), target);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        setNotice('Call connection lost.');
+      }
+    };
+
+    setPeerConnection(pc);
+
+    if (isInitiator) {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      emitCallOffer(callId, JSON.stringify(offer.sdp), callData?.callee_id);
+    }
+
+    return pc;
+  }
+
+  function startDurationTimer() {
+    if (durationTimer.current) clearInterval(durationTimer.current);
+    durationTimer.current = setInterval(() => {
+      setCallDuration(prev => prev + 1);
+    }, 1000);
+  }
+
+  function stopDurationTimer() {
+    if (durationTimer.current) {
+      clearInterval(durationTimer.current);
+      durationTimer.current = null;
+    }
+  }
+
+  function cleanupCall() {
+    stopDurationTimer();
+    setCallDuration(0);
+    setCallStartTime(0);
+    if (localStream) {
+      localStream.getTracks().forEach(t => t.stop());
+      setLocalStream(null);
+    }
+    setRemoteStream(null);
+    if (peerConnection) {
+      peerConnection.close();
+      setPeerConnection(null);
+    }
+    if (incomingCallAudio) {
+      incomingCallAudio.pause();
+      incomingCallAudio.remove();
+      setIncomingCallAudio(null);
+    }
+  }
+
+  function formatDuration(seconds: number) {
+    const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+    const s = (seconds % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
   }
 
   async function requestNotificationPermission() {
@@ -181,6 +348,79 @@ export function ChatPage() {
     socket.on('presence:update', onPresence);
     socket.on('conversation:updated', onConvUpdated);
 
+    // Call events
+    const onCallIncomingHandler = (payload: any) => {
+      setCallData(payload);
+      setCallState('incoming');
+      // Play incoming call ringtone
+      const audio = new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg');
+      audio.loop = true;
+      audio.play().catch(() => {});
+      setIncomingCallAudio(audio);
+    };
+    const onCallRingingHandler = (payload: any) => {
+      setNotice('Calling...');
+    };
+    const onCallAcceptedHandler = (payload: any) => {
+      setNotice('Call accepted. Connecting...');
+      setCallState('active');
+      setCallStartTime(Date.now());
+      startDurationTimer();
+      startPeerConnection(true, payload.callId).catch(() => {});
+    };
+    const onCallRejectedHandler = (payload: any) => {
+      setNotice('Call was rejected.');
+      setCallState('idle');
+      setCallData(null);
+    };
+    const onCallEndedHandler = (payload: any) => {
+      setNotice('Call ended.');
+      cleanupCall();
+      setCallState('idle');
+      setCallData(null);
+    };
+    const onCallMissedHandler = (payload: any) => {
+      setNotice('Call missed.');
+      cleanupCall();
+      setCallState('idle');
+      setCallData(null);
+    };
+    const onCallBusyHandler = (payload: any) => {
+      setNotice(payload.reason || 'User is busy.');
+      setCallState('idle');
+      setCallData(null);
+    };
+    const onCallOfferHandler = (payload: any) => {
+      startPeerConnection(false, payload.callId).then(async (pc) => {
+        const offer = new RTCSessionDescription(JSON.parse(payload.sdp));
+        await pc.setRemoteDescription(offer);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        emitCallAnswer(payload.callId, JSON.stringify(answer.sdp), payload.from);
+      }).catch(err => console.error('Error handling call offer:', err));
+    };
+    const onCallAnswerHandler = (payload: any) => {
+      if (peerConnection) {
+        peerConnection.setRemoteDescription(new RTCSessionDescription(JSON.parse(payload.sdp))).catch(err => console.error('Error setting remote description:', err));
+      }
+    };
+    const onCallIceCandidateHandler = (payload: any) => {
+      if (peerConnection) {
+        peerConnection.addIceCandidate(new RTCIceCandidate(JSON.parse(payload.candidate))).catch(err => console.error('Error adding ice candidate:', err));
+      }
+    };
+
+    socket.on('call:incoming', onCallIncomingHandler);
+    socket.on('call:ringing', onCallRingingHandler);
+    socket.on('call:accepted', onCallAcceptedHandler);
+    socket.on('call:rejected', onCallRejectedHandler);
+    socket.on('call:ended', onCallEndedHandler);
+    socket.on('call:missed', onCallMissedHandler);
+    socket.on('call:busy', onCallBusyHandler);
+    socket.on('call:offer', onCallOfferHandler);
+    socket.on('call:answer', onCallAnswerHandler);
+    socket.on('call:ice-candidate', onCallIceCandidateHandler);
+
     if (notificationPermission === 'granted') {
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
@@ -196,9 +436,37 @@ export function ChatPage() {
       socket.off('typing:update', onTyping);
       socket.off('presence:update', onPresence);
       socket.off('conversation:updated', onConvUpdated);
+      socket.off('call:incoming', onCallIncomingHandler);
+      socket.off('call:ringing', onCallRingingHandler);
+      socket.off('call:accepted', onCallAcceptedHandler);
+      socket.off('call:rejected', onCallRejectedHandler);
+      socket.off('call:ended', onCallEndedHandler);
+      socket.off('call:missed', onCallMissedHandler);
+      socket.off('call:busy', onCallBusyHandler);
+      socket.off('call:offer', onCallOfferHandler);
+      socket.off('call:answer', onCallAnswerHandler);
+      socket.off('call:ice-candidate', onCallIceCandidateHandler);
       document.removeEventListener('visibilitychange', () => {});
     };
   }, [activeId, user?.id]);
+
+  // Cleanup call on unmount
+  useEffect(() => {
+    return () => {
+      cleanupCall();
+      stopDurationTimer();
+    };
+  }, []);
+
+  // Bind media streams to video elements
+  useEffect(() => {
+    if (localVideoRef.current && localStream) {
+      localVideoRef.current.srcObject = localStream;
+    }
+    if (remoteVideoRef.current && remoteStream) {
+      remoteVideoRef.current.srcObject = remoteStream;
+    }
+  }, [localStream, remoteStream]);
 
   function handleTyping(value: string) {
     setText(value);
@@ -462,7 +730,7 @@ export function ChatPage() {
                 <div key={f.id} className="mb-2 flex items-center gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60">
                   <div className="relative">
                     <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
-                    {onlineIds.has(f.id) && <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" />}
+                    {onlineIds.has(f.id) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" /> : <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-slate-400 dark:border-slate-900" />}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{f.display_name}</div>
@@ -572,12 +840,18 @@ export function ChatPage() {
                   <div className="min-w-0">
                     <div className="truncate font-semibold text-slate-900 dark:text-white">{convTitle(active)}</div>
                     <div className="truncate text-xs text-slate-500">
-                      {typingLabel ? <span className="text-bora-600">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-green-600">Online</span> : (activeOther?.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'))}
+                      {typingLabel ? <span className="text-bora-600">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-green-600">Online</span> : activeOther ? <span className="text-slate-500">{activeOther.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'}</span> : <span className="text-slate-500">Offline</span>)}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
                   <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation info" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
+                  {active.type === 'direct' && activeOther && (
+                    <>
+                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Voice call" onClick={() => startCall('voice')}><Phone size={18}/></button>
+                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Video call" onClick={() => startCall('video')}><Video size={18}/></button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -699,6 +973,9 @@ export function ChatPage() {
                         <span className={`h-2 w-2 rounded-full ${onlineIds.has(activeOther.id) ? 'bg-green-500' : 'bg-slate-400'}`} />
                         {onlineIds.has(activeOther.id) ? 'Online' : 'Offline'}
                       </span>
+                      {activeOther?.last_seen_at && !onlineIds.has(activeOther.id) && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">Last seen {formatTime(activeOther.last_seen_at)}</div>
+                      )}
                     </div>
                   </>
                 )}
@@ -766,6 +1043,123 @@ export function ChatPage() {
             ) : (
               <video src={mediaViewer.url} className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" controls autoPlay />
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Incoming call overlay */}
+      {callState === 'incoming' && callData && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-900/95 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md text-center">
+            <div className="flex justify-end mb-4">
+              <button onClick={declineIncomingCall} className="text-slate-400 hover:text-white"><X size={24}/></button>
+            </div>
+            <div className="flex items-center justify-center mb-6">
+              <Avatar src={getAssetUrl(callData.caller_avatar) || null} name={callData.caller_name || 'Unknown'} size="lg" />
+            </div>
+            <h2 className="text-3xl font-bold text-white mb-1">Incoming {callData.type === 'video' ? 'Video' : 'Voice'} Call</h2>
+            <div className="text-xl text-slate-300 mb-8">{callData.caller_name || 'Unknown'}</div>
+            <div className="flex gap-4">
+              <button onClick={declineIncomingCall} className="w-20 h-20 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center text-white shadow-lg transition">
+                <Phone size={32}/>
+              </button>
+              <button onClick={acceptIncomingCall} className="w-20 h-20 rounded-full bg-green-600 hover:bg-green-700 flex items-center justify-center text-white shadow-lg transition">
+                <Phone size={32}/>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active call screen */}
+      {callState === 'active' && callData && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950 p-4">
+          <div className="w-full max-w-2xl h-full max-h-full flex flex-col">
+            {/* Header */}
+            <div className="flex items-center justify-between p-6 border-b border-slate-800">
+              <div className="flex items-center gap-4">
+                <div className="flex flex-col">
+                  <h2 className="text-xl font-bold text-white">{callData.caller_name || callData.callee_name || 'Call'}</h2>
+                  <div className="flex items-center gap-2 text-sm text-slate-400">
+                    <span className={`h-2 w-2 rounded-full ${callState === 'active' ? 'bg-green-500' : 'bg-slate-500'}`} />
+                    <span id="call-status">{callData.type === 'video' ? 'Video Call' : 'Voice Call'}</span>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-2xl font-mono text-white" id="call-duration">{formatDuration(callDuration)}</div>
+                  <div className="text-sm text-slate-400">Call duration</div>
+                </div>
+              </div>
+              <button onClick={endCall} className="w-12 h-12 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center text-white shadow-lg transition" title="End call">
+                <Phone size={24}/>
+              </button>
+            </div>
+
+            {/* Media area */}
+            <div className="flex-1 relative bg-black p-2">
+              {localStream && (
+                <div className="absolute top-2 left-2 w-32 h-24 rounded-lg overflow-hidden border border-slate-600 bg-gray-800">
+                  {callData.type === 'video' ? (
+                    <video ref={localVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
+                      <Phone size={24} className="mb-2"/><div className="text-xs">You</div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {remoteStream && (
+                <div className="absolute top-2 right-2 w-32 h-24 rounded-lg overflow-hidden border border-slate-600 bg-gray-800">
+                  {callData.type === 'video' ? (
+                    <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
+                      <Phone size={24} className="mb-2"/><div className="text-xs">{callData.caller_name || 'Caller'}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!localStream && !remoteStream && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-600">
+                  <Phone size={64} className="mb-4 opacity-50"/>
+                  <div className="text-sm">Connecting...</div>
+                </div>
+              )}
+            </div>
+
+            {/* Controls */}
+            <div className="p-6 border-t border-slate-800 bg-slate-900">
+              <div className="flex items-center justify-center gap-6">
+                <button
+                  onClick={() => {
+                    setIsMuted(!isMuted);
+                    if (localStream) {
+                      const track = localStream.getAudioTracks()[0];
+                      if (track) track.enabled = !isMuted;
+                    }
+                  }}
+                  className={`w-14 h-14 rounded-full flex items-center justify-center transition ${isMuted ? 'bg-red-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                  title={isMuted ? 'Unmute' : 'Mute'}
+                >
+                  {isMuted ? <MicOff size={28}/> : <Mic size={28}/>}
+                </button>
+                {callData.type === 'video' && (
+                  <button
+                    onClick={() => {
+                      setIsVideoOff(!isVideoOff);
+                      if (localStream) {
+                        const track = localStream.getVideoTracks()[0];
+                        if (track) track.enabled = !isVideoOff;
+                      }
+                    }}
+                    className={`w-14 h-14 rounded-full flex items-center justify-center transition ${isVideoOff ? 'bg-red-500 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                    title={isVideoOff ? 'Camera on' : 'Camera off'}
+                  >
+                    {isVideoOff ? <VideoOff size={28}/> : <Video size={28}/>}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

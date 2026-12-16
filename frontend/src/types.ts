@@ -58,3 +58,20 @@ export interface FriendRequest {
   display_name: string;
   avatar_url?: string | null;
 }
+
+export interface Call {
+  id: string;
+  conversation_id: string;
+  caller_id: string;
+  callee_id: string;
+  type: 'voice' | 'video';
+  status: 'ringing' | 'answered' | 'missed' | 'rejected' | 'ended' | 'busy';
+  started_at: string;
+  answered_at?: string | null;
+  ended_at?: string | null;
+  duration_seconds: number;
+  caller_name?: string;
+  caller_avatar?: string | null;
+  callee_name?: string;
+  callee_avatar?: string | null;
+}
