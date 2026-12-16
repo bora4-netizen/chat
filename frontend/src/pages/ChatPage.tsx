@@ -7,7 +7,7 @@ import type { Conversation, FriendRequest, Message, User } from '../types';
 import { LogoMark } from '../components/Logo';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
-  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info
+  Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Video
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
@@ -38,6 +38,7 @@ export function ChatPage() {
   const [file, setFile] = useState<File | null>(null);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
   const [showGroup, setShowGroup] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -45,6 +46,7 @@ export function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [mediaViewer, setMediaViewer] = useState<{ url: string; type: string } | null>(null);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId) || null, [conversations, activeId]);
 
@@ -77,12 +79,19 @@ export function ChatPage() {
     setBlockedUsers(res.data.blocked || []);
   }
 
+  async function requestNotificationPermission() {
+    if (!('Notification' in window)) return;
+    const perm = await Notification.requestPermission();
+    setNotificationPermission(perm);
+  }
+
   useEffect(() => {
     loadConversations();
     loadFriends();
     loadRequests();
     loadOnline().catch(() => {});
     loadBlocked().catch(() => {});
+    requestNotificationPermission();
   }, []);
 
   useEffect(() => {
@@ -108,6 +117,26 @@ export function ChatPage() {
     if (!socket) return;
 
     const onNew = ({ message }: { message: Message }) => {
+      const isActiveConv = message.conversation_id === activeId;
+      const isHidden = document.hidden;
+      if (!isActiveConv || isHidden) {
+        if (notificationPermission === 'granted') {
+          const conv = conversations.find(c => c.id === message.conversation_id);
+          const other = conv?.members.find(m => m.id !== user?.id);
+          const notif = new Notification(message.sender_name || 'New message', {
+            body: message.body || 'New message',
+            icon: getAssetUrl(message.sender_avatar) || '/logo.svg',
+            tag: message.conversation_id,
+          });
+          notif.onclick = () => {
+            setActiveId(message.conversation_id);
+            setTab('chats');
+            setMobileShowList(false);
+            window.focus();
+            notif.close();
+          };
+        }
+      }
       if (message.conversation_id === activeId) {
         setMessages(prev => prev.some(m => m.id === message.id) ? prev : [...prev, message]);
         if (message.sender_id !== user?.id) {
@@ -151,6 +180,15 @@ export function ChatPage() {
     socket.on('typing:update', onTyping);
     socket.on('presence:update', onPresence);
     socket.on('conversation:updated', onConvUpdated);
+
+    if (notificationPermission === 'granted') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          // Clear any pending notifications when user returns
+        }
+      });
+    }
+
     return () => {
       socket.off('message:new', onNew);
       socket.off('message:updated', onUpdated);
@@ -158,6 +196,7 @@ export function ChatPage() {
       socket.off('typing:update', onTyping);
       socket.off('presence:update', onPresence);
       socket.off('conversation:updated', onConvUpdated);
+      document.removeEventListener('visibilitychange', () => {});
     };
   }, [activeId, user?.id]);
 
@@ -322,6 +361,7 @@ export function ChatPage() {
               </div>
               <div className="flex items-center gap-1">
                 <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Toggle theme">{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
+                <button onClick={requestNotificationPermission} className={`rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title="Notifications">{notificationPermission === 'granted' ? <Bell size={18} className="fill-bora-600"/> : <BellOff size={18}/>}</button>
                 <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Logout"><LogOut size={18}/></button>
               </div>
             </div>
@@ -563,11 +603,17 @@ export function ChatPage() {
                             <>
                               {m.body && <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>}
                               {m.attachments?.map(a => (
-                                <div key={a.id} className="mt-2">
+                                <div key={a.id} className="mt-2 relative group">
                                   {a.mime_type.startsWith('image/') ? (
-                                    <a href={getAssetUrl(a.file_path)!} target="_blank" rel="noreferrer">
-                                      <img src={getAssetUrl(a.file_path)!} alt={a.file_name} className="max-h-64 rounded-xl object-cover" />
-                                    </a>
+                                    <>
+                                      <button onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'image' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>
+                                      <img src={getAssetUrl(a.file_path)!} alt={a.file_name} className="max-h-64 rounded-xl object-cover cursor-pointer" onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'image' })} />
+                                    </>
+                                  ) : a.mime_type.startsWith('video/') ? (
+                                    <>
+                                      <button onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'video' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>
+                                      <video src={getAssetUrl(a.file_path)!} className="max-h-64 rounded-xl object-cover cursor-pointer" controls onClick={() => setMediaViewer({ url: getAssetUrl(a.file_path)!, type: 'video' })} />
+                                    </>
                                   ) : (
                                     <a href={getAssetUrl(a.file_path)!} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
                                       <Paperclip size={14}/> {a.file_name}
@@ -710,6 +756,19 @@ export function ChatPage() {
           </aside>
         )}
       </div>
+
+      {mediaViewer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4" onClick={() => setMediaViewer(null)}>
+          <div className="relative max-w-full max-h-full flex items-center justify-center" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setMediaViewer(null)} className="absolute top-0 right-0 z-10 p-3 bg-white/10 hover:bg-white/20 rounded-full text-white backdrop-blur" title="Close"><X size={24}/></button>
+            {mediaViewer.type === 'image' ? (
+              <img src={mediaViewer.url} className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" alt="Media" />
+            ) : (
+              <video src={mediaViewer.url} className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" controls autoPlay />
+            )}
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-lg">
