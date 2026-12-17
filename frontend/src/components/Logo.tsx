@@ -9,7 +9,7 @@ export function Logo({ className = 'h-10 w-10' }: { className?: string }) {
         </svg>
       </div>
       <div>
-        <div className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
+        <div className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">Chattera</div>
         <div className="text-xs text-slate-500 dark:text-slate-400">Fast. Secure. Connected.</div>
       </div>
     </div>

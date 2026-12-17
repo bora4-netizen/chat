@@ -52,7 +52,7 @@ export function LoginPage() {
                 <div className="h-11 w-11 rounded-2xl bg-white/15 p-2 backdrop-blur">
                   <svg viewBox="0 0 24 24" fill="none" className="h-full w-full"><path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5V13a3.5 3.5 0 0 1-3.5 3.5H9l-4 3.5V16.5A3.5 3.5 0 0 1 4 13V7.5Z" fill="currentColor"/></svg>
                 </div>
-                <span className="text-2xl font-bold">BORA Messenger</span>
+                <span className="text-2xl font-bold">Chattera</span>
               </div>
               <h1 className="mt-14 text-4xl font-bold leading-tight">Stay close to the people who matter.</h1>
               <p className="mt-4 max-w-md text-bora-100">Real-time messaging, secure conversations, and a clean experience across all your devices.</p>
@@ -71,12 +71,12 @@ export function LoginPage() {
               </button>
             </div>
             <h2 className="mt-8 text-2xl font-bold text-slate-900 dark:text-white sm:mt-10">Welcome back</h2>
-            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to BORA Messenger.</p>
+            <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to Chattera.</p>
 
             {!online && (
               <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                 <WifiOff size={18} className="mt-0.5 shrink-0" />
-                <div><span className="font-medium">You're offline.</span> You can use BORA Messenger after signing in once while online.</div>
+                <div><span className="font-medium">You're offline.</span> You can use Chattera after signing in once while online.</div>
               </div>
             )}
             {error && <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">{error}</div>}

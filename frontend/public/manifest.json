@@ -1,6 +1,6 @@
 {
-  "name": "BORA Messenger",
-  "short_name": "BORA",
+  "name": "Chattera",
+  "short_name": "Chattera",
   "description": "Secure real-time messaging with offline support.",
   "start_url": "/",
   "scope": "/",

@@ -9,7 +9,7 @@ import { ChatPage } from './pages/ChatPage';
 
 function Protected({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950">Loading BORA Messenger...</div>;
+  if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950">Loading Chattera...</div>;
   if (!user) return <Navigate to="/login" replace />;
   return children;
 }

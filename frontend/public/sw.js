@@ -1,4 +1,4 @@
-/* BORA Messenger service worker - provides offline app shell and asset caching. */
+/* Chattera service worker - provides offline app shell and asset caching. */
 const CACHE_NAME = 'bora-shell-v2';
 const RUNTIME_CACHE = 'bora-runtime-v2';
 const APP_SHELL = [
@@ -107,7 +107,7 @@ self.addEventListener('fetch', (event) => {
             (await cache.match('/'));
           if (cached) return cached;
           return new Response(
-            '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BORA Messenger</title></head><body style="font-family:system-ui;padding:24px;background:#0f172a;color:#fff"><h2>You are offline</h2><p>BORA Messenger needs an internet connection the first time you open it. After that, saved chats can open offline.</p></body></html>',
+            '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chattera</title></head><body style="font-family:system-ui;padding:24px;background:#0f172a;color:#fff"><h2>You are offline</h2><p>Chattera needs an internet connection the first time you open it. After that, saved chats can open offline.</p></body></html>',
             { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
           );
         }

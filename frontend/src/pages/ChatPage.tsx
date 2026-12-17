@@ -918,7 +918,7 @@ export function ChatPage() {
               <div className="flex min-w-0 items-center gap-3">
                 <LogoMark className="h-10 w-10 shrink-0" />
                 <div className="min-w-0">
-                  <div className="font-bold leading-tight text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
+                  <div className="font-bold leading-tight text-slate-900 dark:text-white">Chattera</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                     <span className="max-w-[140px] truncate sm:max-w-[180px]">{user?.display_name}</span>
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${isOnlineState ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'}`}>
@@ -1150,9 +1150,9 @@ export function ChatPage() {
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">App</div>
                 <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
                   <div className="font-medium text-slate-800 dark:text-slate-100">Offline ready</div>
-                  <p className="mt-1">After your first online visit, BORA can open offline, show saved chats, and queue messages to send later.</p>
+                  <p className="mt-1">After your first online visit, Chattera can open offline, show saved chats, and queue messages to send later.</p>
                   {installPrompt && !isInstalled && (
-                    <button className="btn-primary mt-3 !py-2 !text-xs" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install BORA app</button>
+                    <button className="btn-primary mt-3 !py-2 !text-xs" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install Chattera app</button>
                   )}
                   {isInstalled && <p className="mt-2 font-medium text-emerald-600 dark:text-emerald-400">App installed.</p>}
                 </div>
@@ -1179,8 +1179,8 @@ export function ChatPage() {
               <div className="rounded-3xl bg-bora-50 p-6 dark:bg-bora-950/30">
                 <LogoMark className="h-16 w-16" />
               </div>
-              <h2 className="mt-6 text-2xl font-bold text-slate-900 dark:text-white">Welcome to BORA Messenger</h2>
-              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation to start chatting. You can also install BORA for a faster app-like experience and keep using saved chats offline.</p>
+              <h2 className="mt-6 text-2xl font-bold text-slate-900 dark:text-white">Welcome to Chattera</h2>
+              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation to start chatting. You can also install Chattera for a faster app-like experience and keep using saved chats offline.</p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button className="btn-primary" onClick={() => { setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
                 {installPrompt && !isInstalled && <button className="btn-secondary" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install app</button>}

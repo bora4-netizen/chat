@@ -42,8 +42,8 @@ export function RegisterPage() {
       <div className="mx-auto max-w-2xl">
         <div className="card p-5 sm:p-8 md:p-10">
           <Logo />
-          <h2 className="mt-8 text-2xl font-bold">Create your BORA account</h2>
-          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Join BORA Messenger and start chatting securely.</p>
+          <h2 className="mt-8 text-2xl font-bold">Create your Chattera account</h2>
+          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Join Chattera and start chatting securely.</p>
 
           {!online && (
             <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">

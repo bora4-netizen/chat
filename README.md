@@ -1,6 +1,6 @@
-# BORA Messenger
+# Chattera
 
-BORA Messenger is a real-time messaging web application (Messenger/Telegram-inspired) with original branding, built with a React + TypeScript frontend and a Node.js + Express + Socket.IO backend backed by MySQL.
+Chattera is a real-time messaging web application (Messenger/Telegram-inspired) with original branding, built with a React + TypeScript frontend and a Node.js + Express + Socket.IO backend backed by MySQL.
 
 ## Features
 
