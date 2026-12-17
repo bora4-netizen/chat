@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Logo } from '../components/Logo';
 import { useTheme } from '../context/ThemeContext';
-import { Moon, Sun } from 'lucide-react';
+import { Moon, Sun, WifiOff } from 'lucide-react';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -13,16 +13,29 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    if (!navigator.onLine) {
+      setError('You are offline. Connect to the internet to sign in for the first time.');
+      return;
+    }
     setLoading(true);
     try {
       await login(identifier, password);
       nav('/');
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Login failed.');
+      setError(err?.response?.data?.message || (err?.message?.includes('Network') ? 'Network error. Please check your connection.' : 'Login failed. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -60,6 +73,12 @@ export function LoginPage() {
             <h2 className="mt-10 text-2xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to BORA Messenger.</p>
 
+            {!online && (
+              <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                <WifiOff size={18} className="mt-0.5 shrink-0" />
+                <div><span className="font-medium">You're offline.</span> You can use BORA Messenger after signing in once while online.</div>
+              </div>
+            )}
             {error && <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">{error}</div>}
 
             <form onSubmit={onSubmit} className="mt-8 space-y-4">

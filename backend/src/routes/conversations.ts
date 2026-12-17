@@ -22,7 +22,7 @@ const attachmentUpload = multer({
       cb(null, `${Date.now()}-${newId()}-${safe}`);
     },
   }),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  limits: { fileSize: 25 * 1024 * 1024 }, // 25MB (supports short videos)
 });
 
 // List conversations for current user

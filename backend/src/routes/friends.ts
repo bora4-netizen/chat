@@ -137,6 +137,17 @@ friendsRouter.post('/requests/:id/reject', requireAuth, asyncHandler(async (req,
   res.json({ ok: true });
 }));
 
+// Cancel an outgoing pending request (sender side)
+friendsRouter.post('/requests/:id/cancel', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const [rows] = await pool.query<any[]>(`SELECT * FROM friend_requests WHERE id = ? LIMIT 1`, [String(req.params.id)]);
+  const fr = rows[0];
+  if (!fr || fr.sender_id !== me) return res.status(404).json({ message: 'Friend request not found.' });
+  if (fr.status !== 'pending') return res.status(400).json({ message: 'Request is not pending.' });
+  await pool.execute(`DELETE FROM friend_requests WHERE id = ?`, [fr.id]);
+  res.json({ ok: true });
+}));
+
 friendsRouter.delete('/:userId', requireAuth, asyncHandler(async (req, res) => {
   const me = req.user!.userId;
   const other = String(String(req.params.userId));

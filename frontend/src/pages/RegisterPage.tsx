@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Logo } from '../components/Logo';
+import { WifiOff } from 'lucide-react';
 
 export function RegisterPage() {
   const { register } = useAuth();
@@ -9,18 +10,28 @@ export function RegisterPage() {
   const [form, setForm] = useState({ displayName: '', username: '', email: '', phone: '', password: '' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener('online', on);
+    window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
 
   function set<K extends keyof typeof form>(key: K, val: string) { setForm(f => ({ ...f, [key]: val })); }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    if (!navigator.onLine) { setError('You are offline. Connect to the internet to create an account.'); return; }
     setLoading(true);
     try {
       await register(form);
       nav('/');
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Registration failed.');
+      setError(err?.response?.data?.message || 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -34,6 +45,12 @@ export function RegisterPage() {
           <h2 className="mt-8 text-2xl font-bold">Create your BORA account</h2>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Join BORA Messenger and start chatting securely.</p>
 
+          {!online && (
+            <div className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              <WifiOff size={18} className="mt-0.5 shrink-0" />
+              <div><span className="font-medium">You're offline.</span> An internet connection is needed to create an account.</div>
+            </div>
+          )}
           {error && <div className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">{error}</div>}
 
           <form onSubmit={onSubmit} className="mt-8 grid gap-4 sm:grid-cols-2">

@@ -25,6 +25,7 @@ export function ChatPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [text, setText] = useState('');
+  const draftKey = (cid: string | null) => `bora_draft_${cid || 'none'}`;
   const [search, setSearch] = useState('');
   const [friends, setFriends] = useState<User[]>([]);
   const [incoming, setIncoming] = useState<FriendRequest[]>([]);
@@ -45,6 +46,8 @@ export function ChatPage() {
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
   const [isOnlineState, setIsOnlineState] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [pendingCount, setPendingCount] = useState(0);
+  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [isInstalled, setIsInstalled] = useState<boolean>(false);
   const [showGroup, setShowGroup] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -116,11 +119,9 @@ export function ChatPage() {
 
   async function startCall(type: 'voice' | 'video') {
     if (!activeOther) return;
-    const me = user?.id;
+    if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; }
     const socket = getSocket();
-    if (!socket) return;
-
-    // Emit call start via socket
+    if (!socket) { setNotice('Connection not ready. Please try again.'); return; }
     socket.emit('call:start', {
       conversationId: active!.id,
       calleeId: activeOther.id,
@@ -280,6 +281,23 @@ export function ChatPage() {
     refreshPendingCount();
   }, []);
 
+  // PWA install prompt
+  useEffect(() => {
+    const mq = window.matchMedia?.('(display-mode: standalone)');
+    const updateInstalled = () => setIsInstalled(Boolean((navigator as any).standalone) || Boolean(mq?.matches));
+    updateInstalled();
+    const onBeforeInstall = (e: any) => { e.preventDefault(); setInstallPrompt(e); };
+    const onInstalled = () => { setIsInstalled(true); setInstallPrompt(null); };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    mq?.addEventListener?.('change', updateInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+      mq?.removeEventListener?.('change', updateInstalled);
+    };
+  }, []);
+
   // Online/offline + sync
   useEffect(() => {
     const off = onNetworkChange(async (online) => {
@@ -398,7 +416,18 @@ export function ChatPage() {
     api.post(`/conversations/${activeId}/read`).then(() => loadConversations()).catch(() => {});
     getSocket()?.emit('conversation:join', { conversationId: activeId });
     setMsgSearch(''); setMsgSearchResults([]);
+    try { setText(localStorage.getItem(draftKey(activeId)) || ''); } catch { setText(''); }
   }, [activeId]);
+
+  // Save draft per conversation so typed text is not lost.
+  useEffect(() => {
+    if (!activeId) return;
+    try {
+      const key = draftKey(activeId);
+      if (text) localStorage.setItem(key, text);
+      else localStorage.removeItem(key);
+    } catch {}
+  }, [text, activeId]);
 
   useEffect(() => { scrollToBottom(); }, [messages.length]);
 
@@ -716,6 +745,7 @@ export function ChatPage() {
   }
 
   async function startDirect(userId: string) {
+    if (!navigator.onLine) { setNotice('Starting a new conversation requires an internet connection.'); return; }
     try {
       const res = await api.post('/conversations/direct', { userId });
       await loadConversations();
@@ -729,39 +759,89 @@ export function ChatPage() {
 
   async function searchUsers() {
     if (userSearch.trim().length < 2) { setSearchResults([]); return; }
-    const res = await api.get('/users/search', { params: { q: userSearch.trim() } });
-    setSearchResults(res.data.users);
+    if (!navigator.onLine) { setNotice('Searching users requires an internet connection.'); return; }
+    try {
+      const res = await api.get('/users/search', { params: { q: userSearch.trim() } });
+      setSearchResults(res.data.users);
+    } catch { setNotice('Could not search users right now.'); }
   }
 
   async function sendFriendRequest(userId: string) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
     try {
-      await api.post('/friends/requests', { userId });
-      setNotice('Friend request sent.');
-      loadRequests();
+      const res = await api.post('/friends/requests', { userId });
+      if (res.data?.accepted) {
+        setNotice('Friend request accepted. You can start chatting now.');
+        await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
+        if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
+      } else {
+        setNotice('Friend request sent.');
+        await loadRequests();
+      }
     } catch (err: any) {
-      setNotice(err?.response?.data?.message || 'Could not send request.');
+      const msg = err?.response?.data?.message || 'Could not send request.';
+      setNotice(msg);
+      // Refresh state so buttons reflect reality (e.g. already friends / already sent)
+      loadRequests().catch(() => {});
+      loadFriends().catch(() => {});
     }
   }
   async function acceptRequest(id: string) {
-    const res = await api.post(`/friends/requests/${id}/accept`);
-    await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
-    if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try {
+      const res = await api.post(`/friends/requests/${id}/accept`);
+      await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
+      if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
+    } catch (err: any) { setNotice(err?.response?.data?.message || 'Could not accept request.'); }
   }
-  async function rejectRequest(id: string) { await api.post(`/friends/requests/${id}/reject`); loadRequests(); }
-  async function removeFriend(userId: string) { await api.delete(`/friends/${userId}`); loadFriends(); loadConversations(); }
-  async function blockUser(userId: string) { await api.post('/blocks', { userId }); setNotice('User blocked.'); loadFriends(); loadConversations(); loadBlocked(); }
-  async function unblockUser(userId: string) { await api.delete(`/blocks/${userId}`); setNotice('User unblocked.'); }
-  async function deleteConversation(id: string) { await api.delete(`/conversations/${id}`); if (activeId === id) { setActiveId(null); setMessages([]); } loadConversations(); }
-  async function toggleMute(id: string, muted: boolean) { await api.post(`/conversations/${id}/mute`, { muted }); loadConversations(); }
+  async function rejectRequest(id: string) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try { await api.post(`/friends/requests/${id}/reject`); loadRequests(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not reject request.'); }
+  }
+  async function cancelRequest(id: string) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try { await api.post(`/friends/requests/${id}/cancel`); await loadRequests(); setNotice('Friend request cancelled.'); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not cancel request.'); }
+  }
+  async function removeFriend(userId: string) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try { await api.delete(`/friends/${userId}`); loadFriends(); loadConversations(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not remove friend.'); }
+  }
+  async function blockUser(userId: string) {
+    if (!navigator.onLine) { setNotice('Blocking a user requires an internet connection.'); return; }
+    try { await api.post('/blocks', { userId }); setNotice('User blocked.'); loadFriends(); loadConversations(); loadBlocked(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not block user.'); }
+  }
+  async function unblockUser(userId: string) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try { await api.delete(`/blocks/${userId}`); setNotice('User unblocked.'); loadBlocked(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not unblock user.'); }
+  }
+  async function deleteConversation(id: string) {
+    if (!navigator.onLine) { setNotice('Deleting a conversation requires an internet connection.'); return; }
+    try { await api.delete(`/conversations/${id}`); if (activeId === id) { setActiveId(null); setMessages([]); } loadConversations(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not delete conversation.'); }
+  }
+  async function toggleMute(id: string, muted: boolean) {
+    if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
+    try { await api.post(`/conversations/${id}/mute`, { muted }); loadConversations(); }
+    catch (err: any) { setNotice(err?.response?.data?.message || 'Could not update mute setting.'); }
+  }
 
   async function doMsgSearch() {
     if (!activeId || !msgSearch.trim()) { setMsgSearchResults([]); return; }
-    const res = await api.get(`/conversations/${activeId}/search`, { params: { q: msgSearch.trim() } });
-    setMsgSearchResults(res.data.messages);
+    if (!navigator.onLine) { setNotice('Searching messages requires an internet connection.'); return; }
+    try {
+      const res = await api.get(`/conversations/${activeId}/search`, { params: { q: msgSearch.trim() } });
+      setMsgSearchResults(res.data.messages);
+    } catch { setNotice('Could not search messages right now.'); }
   }
 
   async function createGroup() {
     if (!groupTitle.trim() || groupMembers.length === 0) { setNotice('Enter a group name and select members.'); return; }
+    if (!navigator.onLine) { setNotice('Creating a group requires an internet connection.'); return; }
     try {
       const res = await api.post('/conversations/group', { title: groupTitle.trim(), memberIds: groupMembers });
       setShowGroup(false); setGroupTitle(''); setGroupMembers([]);
@@ -774,30 +854,33 @@ export function ChatPage() {
     }
   }
 
-  async function unblock(userId: string) {
-    await api.delete(`/blocks/${userId}`);
-    loadBlocked();
-    setNotice('User unblocked.');
-  }
+  async function unblock(userId: string) { await unblockUser(userId); }
 
   async function saveProfile(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (!navigator.onLine) { setNotice('Updating your profile requires an internet connection.'); return; }
     const fd = new FormData(e.currentTarget);
-    await api.patch('/users/me', {
-      displayName: fd.get('displayName'),
-      bio: fd.get('bio'),
-      statusMessage: fd.get('statusMessage'),
-    });
-    await refreshMe();
-    setNotice('Profile updated.');
+    try {
+      await api.patch('/users/me', {
+        displayName: fd.get('displayName'),
+        bio: fd.get('bio'),
+        statusMessage: fd.get('statusMessage'),
+      });
+      await refreshMe();
+      setNotice('Profile updated.');
+    } catch (err: any) { setNotice(err?.response?.data?.message || 'Could not update profile.'); }
   }
   async function uploadAvatar(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     if (!f) return;
+    if (!navigator.onLine) { setNotice('Uploading an avatar requires an internet connection.'); return; }
     const fd = new FormData();
     fd.append('avatar', f);
-    await api.post('/users/me/avatar', fd);
-    await refreshMe();
+    try {
+      await api.post('/users/me/avatar', fd);
+      await refreshMe();
+      setNotice('Avatar updated.');
+    } catch (err: any) { setNotice(err?.response?.data?.message || 'Could not upload avatar.'); }
   }
 
   const filteredConversations = conversations.filter(c => {
@@ -829,42 +912,58 @@ export function ChatPage() {
     <div className="h-screen bg-slate-100 p-2 dark:bg-slate-950 sm:p-4">
       <div className="mx-auto flex h-full max-w-[1600px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
         {/* Left column */}
-        <aside className={`${mobileShowList ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 dark:border-slate-800 md:flex md:w-[340px] lg:w-[360px]`}>
+        <aside className={`${mobileShowList ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:flex md:w-[340px] lg:w-[360px]`}>
           <div className="border-b border-slate-200 p-4 dark:border-slate-800">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <LogoMark className="h-10 w-10" />
-                <div>
-                  <div className="font-bold text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <span className="truncate">{user?.display_name}</span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${isOnlineState ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'}`}>
+              <div className="flex items-center gap-3 min-w-0">
+                <LogoMark className="h-10 w-10 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 dark:text-white leading-tight">BORA <span className="text-bora-600">Messenger</span></div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                    <span className="truncate max-w-[140px]">{user?.display_name}</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${isOnlineState ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'}`}>
                       {isOnlineState ? <Wifi size={10} /> : <WifiOff size={10} />}
                       {isOnlineState ? 'Online' : 'Offline'}
                     </span>
                     {pendingCount > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" title="Pending messages waiting to sync">
-                        <Clock size={10} /> {pendingCount} pending
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" title="Messages waiting to sync">
+                        <Clock size={10} /> {pendingCount} queued
                       </span>
                     )}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Toggle theme">{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
-                <button onClick={requestNotificationPermission} className={`rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title="Notifications">{notificationPermission === 'granted' ? <Bell size={18} className="fill-bora-600"/> : <BellOff size={18}/>}</button>
-                <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Logout"><LogOut size={18}/></button>
+              <div className="flex items-center gap-1 shrink-0">
+                {installPrompt && !isInstalled && (
+                  <button
+                    onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}
+                    className="inline-flex items-center rounded-lg bg-bora-50 px-2.5 py-2 text-xs font-semibold text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300"
+                    title="Install app"
+                  >Install</button>
+                )}
+                <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
+                <button onClick={requestNotificationPermission} className={`rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title={notificationPermission === 'granted' ? 'Notifications enabled' : 'Enable notifications'}>{notificationPermission === 'granted' ? <Bell size={18} /> : <BellOff size={18}/>}</button>
+                <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Log out"><LogOut size={18}/></button>
               </div>
             </div>
-            <div className="mt-4 flex gap-2">
+
+            {!isOnlineState && (
+              <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                <WifiOff size={14} className="shrink-0" />
+                <span>Offline mode. You can read saved chats and queue messages.</span>
+              </div>
+            )}
+
+            <div className="mt-4 grid grid-cols-4 gap-2">
               {([
                 {id:'chats', icon: MessageSquarePlus, label:'Chats'},
                 {id:'friends', icon: Users, label:'Friends'},
                 {id:'requests', icon: UserPlus, label:'Requests'},
                 {id:'settings', icon: Settings, label:'Settings'},
               ] as const).map(t => (
-                <button key={t.id} onClick={() => setTab(t.id)} className={`flex flex-1 items-center justify-center gap-1 rounded-xl px-2 py-2 text-xs font-medium ${tab===t.id ? 'bg-bora-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
-                  <t.icon size={15}/> <span className="hidden lg:inline">{t.label}</span>
+                <button key={t.id} onClick={() => setTab(t.id)} className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-medium transition ${tab===t.id ? 'bg-bora-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
+                  <t.icon size={16}/>
+                  <span>{t.label}</span>
                 </button>
               ))}
             </div>
@@ -895,7 +994,7 @@ export function ChatPage() {
                 )}
               </div>
               <div className="flex-1 overflow-y-auto px-2 pb-2">
-                {filteredConversations.length === 0 && <div className="p-6 text-center text-sm text-slate-500">No conversations yet. Add a friend to start chatting.</div>}
+                {filteredConversations.length === 0 && <div className="p-6 text-center text-sm text-slate-500">{!isOnlineState ? 'No saved conversations available offline yet. Connect once to sync your chats.' : 'No conversations yet. Add a friend to start chatting.'}</div>}
                 {filteredConversations.map(c => {
                   const other = otherMember(c);
                   const activeItem = c.id === activeId;
@@ -929,36 +1028,53 @@ export function ChatPage() {
               <div className="mb-3">
                 <div className="flex gap-2">
                   <input className="input !py-2.5" placeholder="Search by username, email, phone..." value={userSearch} onChange={e => setUserSearch(e.target.value)} onKeyDown={e => e.key==='Enter' && searchUsers()} />
-                  <button className="btn-primary !px-3" onClick={searchUsers}><Search size={16}/></button>
+                  <button className="btn-primary !px-3" onClick={searchUsers} title="Search"><Search size={16}/></button>
                 </div>
               </div>
               {searchResults.length > 0 && (
                 <div className="mb-4">
                   <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Search results</div>
-                  {searchResults.map(u => (
-                    <div key={u.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                      <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-semibold">{u.display_name}</div>
-                        <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                  {searchResults.map(u => {
+                    const isFriend = friends.some(f => f.id === u.id);
+                    const outReq = outgoing.find(r => r.user_id === u.id);
+                    const inReq = incoming.find(r => r.user_id === u.id);
+                    return (
+                      <div key={u.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                        <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => { if (isFriend) startDirect(u.id); }} title={isFriend ? 'Open chat' : undefined}>
+                          <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold">{u.display_name}</div>
+                            <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                          </div>
+                        </button>
+                        {isFriend ? (
+                          <button className="rounded-lg bg-bora-50 px-3 py-2 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(u.id)}>Message</button>
+                        ) : outReq ? (
+                          <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(outReq.id)}>Cancel</button>
+                        ) : inReq ? (
+                          <button className="rounded-lg bg-bora-600 px-3 py-2 text-xs font-medium text-white hover:bg-bora-700" onClick={() => acceptRequest(inReq.id)}>Accept</button>
+                        ) : (
+                          <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add</button>
+                        )}
                       </div>
-                      <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add</button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Your friends</div>
               {friends.length === 0 && <div className="p-4 text-sm text-slate-500">No friends yet. Search to add someone.</div>}
               {friends.map(f => (
                 <div key={f.id} className="mb-2 flex items-center gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                  <div className="relative">
-                    <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
-                    {onlineIds.has(f.id) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" /> : <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-slate-400 dark:border-slate-900" />}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold">{f.display_name}</div>
-                    <div className="truncate text-xs text-slate-500">@{f.username}</div>
-                  </div>
+                  <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => startDirect(f.id)} title="Open chat">
+                    <div className="relative">
+                      <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
+                      {onlineIds.has(f.id) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" /> : <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-slate-400 dark:border-slate-900" />}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-semibold">{f.display_name}</div>
+                      <div className="truncate text-xs text-slate-500">@{f.username}</div>
+                    </div>
+                  </button>
                   <button className="rounded-lg bg-bora-50 px-2.5 py-1.5 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(f.id)}>Message</button>
                   <button className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove friend" onClick={() => removeFriend(f.id)}><X size={14}/></button>
                 </div>
@@ -990,6 +1106,7 @@ export function ChatPage() {
                     <div className="truncate text-sm font-semibold">{r.display_name}</div>
                     <div className="truncate text-xs text-slate-500">Pending</div>
                   </div>
+                  <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(r.id)}>Cancel</button>
                 </div>
               ))}
             </div>
@@ -1030,6 +1147,18 @@ export function ChatPage() {
                 <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><AtSign size={14}/> {user?.username}</div>
               </div>
               <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">App</div>
+                <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div className="font-medium text-slate-800 dark:text-slate-100">Offline ready</div>
+                  <p className="mt-1">After your first online visit, BORA can open offline, show saved chats, and queue messages to send later.</p>
+                  {installPrompt && !isInstalled && (
+                    <button className="btn-primary mt-3 !py-2 !text-xs" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install BORA app</button>
+                  )}
+                  {isInstalled && <p className="mt-2 font-medium text-emerald-600 dark:text-emerald-400">App installed.</p>}
+                </div>
+              </div>
+
+              <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Blocked users</div>
                 {blockedUsers.length === 0 && <div className="text-sm text-slate-500">No blocked users.</div>}
                 {blockedUsers.map((b:any) => (
@@ -1051,32 +1180,44 @@ export function ChatPage() {
                 <LogoMark className="h-16 w-16" />
               </div>
               <h2 className="mt-6 text-2xl font-bold text-slate-900 dark:text-white">Welcome to BORA Messenger</h2>
-              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation or add a friend to start messaging. Your messages are delivered in real time.</p>
-              <button className="btn-primary mt-6" onClick={() => { setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
+              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation to start chatting. You can also install BORA for a faster app-like experience and keep using saved chats offline.</p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button className="btn-primary" onClick={() => { setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
+                {installPrompt && !isInstalled && <button className="btn-secondary" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install app</button>}
+              </div>
             </div>
           ) : (
             <>
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
                 <div className="flex items-center gap-3 min-w-0">
-                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden" onClick={() => setMobileShowList(true)}><ArrowLeft size={18}/></button>
+                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden" onClick={() => setMobileShowList(true)} aria-label="Back to conversations"><ArrowLeft size={18}/></button>
                   <Avatar src={convAvatar(active)} name={convTitle(active)} />
                   <div className="min-w-0">
                     <div className="truncate font-semibold text-slate-900 dark:text-white">{convTitle(active)}</div>
                     <div className="truncate text-xs text-slate-500">
-                      {typingLabel ? <span className="text-bora-600">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-green-600">Online</span> : activeOther ? <span className="text-slate-500">{activeOther.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'}</span> : <span className="text-slate-500">Offline</span>)}
+                      {typingLabel ? <span className="text-bora-600 font-medium">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-emerald-600 font-medium">Online</span> : <span className="text-slate-500">{activeOther?.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'}</span>)}
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation info" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
+                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation details" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
                   {active.type === 'direct' && activeOther && (
                     <>
-                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Voice call" onClick={() => startCall('voice')}><Phone size={18}/></button>
-                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Video call" onClick={() => startCall('video')}><Video size={18}/></button>
+                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Voice call" : "Voice call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('voice'); }}><Phone size={18}/></button>
+                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Video call" : "Video call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('video'); }}><Video size={18}/></button>
                     </>
                   )}
                 </div>
               </div>
+
+              {(!isOnlineState || pendingCount > 0) && (
+                <div className={`flex items-center gap-2 border-b px-4 py-2 text-xs ${!isOnlineState ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200' : 'border-bora-100 bg-bora-50 text-bora-800 dark:border-bora-900/40 dark:bg-bora-950/20 dark:text-bora-200'}`}>
+                  {!isOnlineState ? <WifiOff size={14} className="shrink-0" /> : <Clock size={14} className="shrink-0" />}
+                  <span>
+                    {!isOnlineState ? 'You are offline. Messages you send will be queued and sent automatically when you reconnect.' : `${pendingCount} message${pendingCount === 1 ? '' : 's'} waiting to sync.`}
+                  </span>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto bg-slate-50/70 p-4 dark:bg-slate-950/30">
                 {loadingMessages && <div className="py-8 text-center text-sm text-slate-500">Loading messages...</div>}
@@ -1111,7 +1252,7 @@ export function ChatPage() {
                                   ) : a.mime_type.startsWith('video/') ? (
                                     <>
                                       {src && <button onClick={() => setMediaViewer({ url: src, type: 'video' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>}
-                                      {src ? <video src={src} className="max-h-64 rounded-xl object-cover cursor-pointer" controls /> : <div className="text-xs opacity-80">Video (pending upload)</div>}
+                                      {src ? <video src={src} className="max-h-72 w-full rounded-xl bg-black" controls preload="metadata" /> : <div className="text-xs opacity-80">Video (pending upload)</div>}
                                     </>
                                   ) : (
                                     src ? <a href={src} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
@@ -1171,26 +1312,33 @@ export function ChatPage() {
               )}
               {file && (
                 <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2 text-sm dark:border-slate-800 dark:bg-slate-900">
-                  <div className="truncate text-xs text-slate-600 dark:text-slate-300">Attachment: {file.name}</div>
-                  <button onClick={() => setFile(null)} className="rounded p-1 text-slate-400 hover:text-slate-700"><X size={16}/></button>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {file.type.startsWith('video/') ? <Video size={14} className="shrink-0 text-bora-600" /> : file.type.startsWith('image/') ? <ImageIcon size={14} className="shrink-0 text-bora-600" /> : <Paperclip size={14} className="shrink-0 text-bora-600" />}
+                    <div className="truncate text-xs text-slate-600 dark:text-slate-300">{file.type.startsWith('video/') ? 'Video' : file.type.startsWith('image/') ? 'Photo' : 'File'}: {file.name}</div>
+                  </div>
+                  <button onClick={() => setFile(null)} className="rounded p-1 text-slate-400 hover:text-slate-700" title="Remove attachment"><X size={16}/></button>
                 </div>
               )}
 
-              <form onSubmit={sendMessage} className="border-t border-slate-200 p-3 dark:border-slate-800">
+              <form onSubmit={sendMessage} className="border-t border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-end gap-2">
                   <input ref={fileInputRef} type="file" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
-                  <button type="button" className="rounded-xl p-3 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach file"><Paperclip size={18}/></button>
+                  <button type="button" className="rounded-xl p-3 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach photo, video, or file"><Paperclip size={18}/></button>
                   <textarea
                     className="input max-h-36 min-h-[48px] flex-1 resize-y py-3"
-                    placeholder="Type a message..."
+                    placeholder={isOnlineState ? "Type a message..." : "Offline: type a message to queue it..."}
                     value={text}
                     onChange={e => handleTyping(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
                     rows={1}
                   />
-                  <button type="submit" className="btn-primary !px-4 !py-3" disabled={sending || (!text.trim() && !file)}>
+                  <button type="submit" className="btn-primary !px-4 !py-3 min-w-[52px]" disabled={sending || (!text.trim() && !file)} title={isOnlineState ? "Send message" : "Queue message (will send when online)"}>
                     <Send size={18}/>
                   </button>
+                </div>
+                <div className="mt-2 flex items-center justify-between px-1 text-[11px] text-slate-400">
+                  <span>{isOnlineState ? 'Press Enter to send, Shift+Enter for a new line' : 'You are offline. Queued messages will send automatically.'}</span>
+                  {pendingCount > 0 && <span className="font-medium text-amber-600 dark:text-amber-400">{pendingCount} queued</span>}
                 </div>
               </form>
             </>
@@ -1199,9 +1347,12 @@ export function ChatPage() {
 
         {/* Right column */}
         {active && showRight && (
-          <aside className="hidden w-[320px] flex-col border-l border-slate-200 dark:border-slate-800 xl:flex">
-            <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+          <>
+            <div className="fixed inset-0 z-30 bg-slate-900/30 xl:hidden" onClick={() => setShowRight(false)} />
+            <aside className="fixed inset-y-0 right-0 z-40 flex w-[320px] max-w-[90vw] flex-col border-l border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 xl:static xl:z-auto xl:shadow-none">
+            <div className="flex items-center justify-between border-b border-slate-200 p-4 dark:border-slate-800">
               <h3 className="font-semibold text-slate-900 dark:text-white">Conversation info</h3>
+              <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden" onClick={() => setShowRight(false)} aria-label="Close details"><X size={18}/></button>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
               <div className="flex flex-col items-center text-center">
@@ -1274,6 +1425,7 @@ export function ChatPage() {
               </div>
             </div>
           </aside>
+          </>
         )}
       </div>
 
