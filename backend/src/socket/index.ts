@@ -1,6 +1,6 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
-import { env } from '../config/env.js';
+import { env, getAllowedOrigins } from '../config/env.js';
 import { verifyToken } from '../utils/auth.js';
 import { pool } from '../config/db.js';
 import { isConversationMember } from '../services/conversations.js';
@@ -13,7 +13,7 @@ const activeCalls = new Map<string, { callerId: string; calleeId: string; conver
 export function initSocket(httpServer: HttpServer) {
   io = new Server(httpServer, {
     cors: {
-      origin: env.clientOrigin,
+      origin: getAllowedOrigins(),
       credentials: true,
     },
   });
@@ -35,13 +35,17 @@ export function initSocket(httpServer: HttpServer) {
     addOnline(userId, socket.id);
     socket.join(`user:${userId}`);
 
-    // join all conversation rooms for this user
-    const [rows] = await pool.query<any[]>(`SELECT conversation_id FROM conversation_members WHERE user_id = ?`, [userId]);
-    for (const r of rows) socket.join(`conv:${r.conversation_id}`);
+    try {
+      // join all conversation rooms for this user
+      const [rows] = await pool.query<any[]>(`SELECT conversation_id FROM conversation_members WHERE user_id = ?`, [userId]);
+      for (const r of rows) socket.join(`conv:${r.conversation_id}`);
 
-    // broadcast presence
-    socket.broadcast.emit('presence:update', { userId, online: true });
-    await pool.execute(`UPDATE users SET last_seen_at = NOW() WHERE id = ?`, [userId]);
+      // broadcast presence
+      socket.broadcast.emit('presence:update', { userId, online: true });
+      await pool.execute(`UPDATE users SET last_seen_at = NOW() WHERE id = ?`, [userId]);
+    } catch (err) {
+      console.error('[socket] connection init failed', { userId, error: (err as any)?.message || err });
+    }
 
     socket.on('conversation:join', async ({ conversationId }: { conversationId: string }) => {
       if (conversationId && await isConversationMember(conversationId, userId)) {
@@ -196,19 +200,24 @@ export function initSocket(httpServer: HttpServer) {
     });
 
     socket.on('disconnect', async () => {
-      // End any active calls this user is part of
-      const userCalls = Array.from(activeCalls.entries()).filter(([, c]) => c.callerId === userId || c.calleeId === userId);
-      for (const [callId, call] of userCalls) {
-        await pool.execute(`UPDATE calls SET status = 'ended', ended_at = NOW() WHERE id = ?`, [callId]);
-        activeCalls.delete(callId);
-        io?.to(`user:${call.callerId}`).emit('call:ended', { callId, conversationId: call.conversationId });
-        io?.to(`user:${call.calleeId}`).emit('call:ended', { callId, conversationId: call.conversationId });
-      }
+      try {
+        // End any active calls this user is part of
+        const userCalls = Array.from(activeCalls.entries()).filter(([, c]) => c.callerId === userId || c.calleeId === userId);
+        for (const [callId, call] of userCalls) {
+          await pool.execute(`UPDATE calls SET status = 'ended', ended_at = NOW() WHERE id = ?`, [callId]);
+          activeCalls.delete(callId);
+          io?.to(`user:${call.callerId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+          io?.to(`user:${call.calleeId}`).emit('call:ended', { callId, conversationId: call.conversationId });
+        }
 
-      removeOnline(userId, socket.id);
-      if (!isOnline(userId)) {
-        await pool.execute(`UPDATE users SET last_seen_at = NOW() WHERE id = ?`, [userId]);
-        socket.broadcast.emit('presence:update', { userId, online: false, lastSeenAt: new Date().toISOString() });
+        removeOnline(userId, socket.id);
+        if (!isOnline(userId)) {
+          await pool.execute(`UPDATE users SET last_seen_at = NOW() WHERE id = ?`, [userId]);
+          socket.broadcast.emit('presence:update', { userId, online: false, lastSeenAt: new Date().toISOString() });
+        }
+      } catch (err) {
+        removeOnline(userId, socket.id);
+        console.error('[socket] disconnect handler failed', { userId, error: (err as any)?.message || err });
       }
     });
   });

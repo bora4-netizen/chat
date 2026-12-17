@@ -9,7 +9,7 @@ const ThemeContext = createContext<{ theme: Theme; toggle: () => void; setTheme:
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(() => (localStorage.getItem('bora_theme') as Theme) || 'light');
+  const [theme, setThemeState] = useState<Theme>(() => (localStorage.getItem('bora_theme') as Theme) || 'dark');
 
   useEffect(() => {
     const root = document.documentElement;

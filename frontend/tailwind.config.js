@@ -17,9 +17,27 @@ export default {
           800: '#1e40af',
           900: '#1e3a8a',
         },
+        violet: {
+          500: '#8B5CF6',
+          600: '#7C3AED',
+        },
+        teal: {
+          500: '#14B8A6',
+          600: '#0D9488',
+        },
+        navy: {
+          950: '#0F172A',
+          900: '#111C33',
+          800: '#16233D',
+          700: '#1E2D4A',
+        },
       },
       boxShadow: {
-        soft: '0 8px 30px rgba(37, 99, 235, 0.08)',
+        soft: '0 10px 30px rgba(15, 23, 42, 0.08)',
+        panel: '0 8px 24px rgba(15, 23, 42, 0.10)',
+      },
+      fontFamily: {
+        sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'Helvetica', 'Arial', 'sans-serif'],
       },
     },
   },

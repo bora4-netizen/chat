@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { api, getAssetUrl } from '../lib/api';
@@ -11,15 +12,24 @@ import { LogoMark } from '../components/Logo';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
   Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play,
-  Wifi, WifiOff, Clock, AlertCircle, RefreshCw
+  Wifi, WifiOff, Clock, AlertCircle, RefreshCw, MessageCircle, PhoneCall, UserCircle
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
+type AppPage = 'messages' | 'contacts' | 'calls' | 'groups' | 'settings' | 'profile';
 
-export function ChatPage() {
+export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
+  const navigate = useNavigate();
   const { user, logout, refreshMe } = useAuth();
   const { theme, toggle } = useTheme();
   const [tab, setTab] = useState<Tab>('chats');
+
+  useEffect(() => {
+    if (page === 'messages' || page === 'groups') setTab('chats');
+    else if (page === 'contacts') setTab('friends');
+    else if (page === 'settings' || page === 'profile') setTab('settings');
+    else if (page === 'calls') setTab('chats');
+  }, [page]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -55,6 +65,13 @@ export function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<any>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const cancelVoiceRecordingRef = useRef(false);
 
   // Call state
   const [callState, setCallState] = useState<'idle' | 'incoming' | 'active'>('idle');
@@ -630,11 +647,15 @@ export function ChatPage() {
     };
   }, [activeId, user?.id]);
 
-  // Cleanup call on unmount
+  // Cleanup call/recording on unmount
   useEffect(() => {
     return () => {
       cleanupCall();
       stopDurationTimer();
+      cancelVoiceRecordingRef.current = true;
+      try { mediaRecorderRef.current?.stop(); } catch {}
+      if (recordingStreamRef.current) recordingStreamRef.current.getTracks().forEach(t => t.stop());
+      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
     };
   }, []);
 
@@ -660,6 +681,161 @@ export function ChatPage() {
   function makeClientId() {
     if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
     return 'cid-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+  }
+
+  function getSupportedAudioMimeType() {
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/mp4',
+    ];
+    for (const type of candidates) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) return type;
+    }
+    return '';
+  }
+
+  async function sendFileAsMessage(fileToSend: File, bodyText = '') {
+    if (!activeId || sending) return;
+    if (editing) {
+      setNotice('Finish editing the message before sending a voice note.');
+      return;
+    }
+    const clientId = makeClientId();
+    const body = bodyText.trim();
+    const replyToId = replyTo?.id || null;
+    const createdAt = new Date().toISOString();
+    const attachmentData = await fileToSend.arrayBuffer();
+    const attachmentMeta = { name: fileToSend.name, type: fileToSend.type || 'application/octet-stream', data: attachmentData as ArrayBuffer };
+
+    const localMessage: any = {
+      id: clientId,
+      client_id: clientId,
+      conversation_id: activeId,
+      sender_id: user?.id,
+      type: fileToSend.type.startsWith('image/') ? 'image' : 'file',
+      body: body || null,
+      reply_to_id: replyToId,
+      is_edited: 0,
+      is_deleted: 0,
+      created_at: createdAt,
+      updated_at: createdAt,
+      sender_name: user?.display_name,
+      sender_avatar: user?.avatar_url || null,
+      attachments: [{ id: `local-att-${clientId}`, file_name: fileToSend.name, file_path: '', mime_type: fileToSend.type || 'application/octet-stream', size_bytes: fileToSend.size, _local: true, _localUrl: URL.createObjectURL(fileToSend) }],
+      reply_to: replyTo ? { id: replyTo.id, body: replyTo.body, sender_id: replyTo.sender_id, is_deleted: replyTo.is_deleted } : null,
+      _pending: true,
+      _failed: false,
+    };
+
+    try {
+      await addToOutbox({
+        clientId,
+        conversationId: activeId,
+        body,
+        replyToId,
+        createdAt,
+        status: 'pending',
+        attempts: 0,
+        attachment: attachmentMeta,
+      });
+      await upsertMessage({ ...localMessage });
+    } catch (err) {
+      console.error('Failed to persist offline message', err);
+      setNotice('Could not save message locally. Please try again.');
+      return;
+    }
+
+    setMessages(prev => [...prev, localMessage]);
+    setText(''); setReplyTo(null); setFile(null);
+    getSocket()?.emit('typing:stop', { conversationId: activeId });
+    await refreshPendingCount();
+    scrollToBottom();
+
+    if (navigator.onLine) {
+      syncOutbox().then(async () => {
+        await refreshPendingCount();
+        if (activeId) await loadMessagesForConversation(activeId);
+        loadConversations().catch(() => {});
+      }).catch(() => { refreshPendingCount(); });
+    } else {
+      setNotice('Offline. Voice message queued and will send automatically when connection returns.');
+    }
+  }
+
+  function stopRecordingTimer() {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  }
+
+  function cleanupVoiceRecording() {
+    stopRecordingTimer();
+    setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+    mediaRecorderRef.current = null;
+    recordingChunksRef.current = [];
+    if (recordingStreamRef.current) {
+      recordingStreamRef.current.getTracks().forEach(t => t.stop());
+      recordingStreamRef.current = null;
+    }
+  }
+
+  async function startVoiceRecording() {
+    if (!activeId) { setNotice('Select a conversation first.'); return; }
+    if (isRecordingVoice) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setNotice('Voice recording is not supported on this device/browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = getSupportedAudioMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recordingStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      recordingChunksRef.current = [];
+      cancelVoiceRecordingRef.current = false;
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recordingChunksRef.current.push(e.data); };
+      recorder.onerror = () => {
+        setNotice('Voice recording failed.');
+        cleanupVoiceRecording();
+      };
+      recorder.onstop = async () => {
+        const cancelled = cancelVoiceRecordingRef.current;
+        const chunks = recordingChunksRef.current.slice();
+        const actualMime = recorder.mimeType || mimeType || 'audio/webm';
+        cleanupVoiceRecording();
+        if (cancelled) return;
+        const blob = new Blob(chunks, { type: actualMime });
+        if (!blob.size) { setNotice('No audio was recorded.'); return; }
+        const ext = actualMime.includes('ogg') ? 'ogg' : actualMime.includes('mp4') ? 'm4a' : 'webm';
+        const file = new File([blob], `voice-message-${Date.now()}.${ext}`, { type: actualMime });
+        await sendFileAsMessage(file);
+      };
+      recorder.start();
+      setIsRecordingVoice(true);
+      setRecordingSeconds(0);
+      stopRecordingTimer();
+      recordingTimerRef.current = setInterval(() => setRecordingSeconds(s => s + 1), 1000);
+    } catch (err: any) {
+      console.error('Voice recording error', err);
+      if (err?.name === 'NotAllowedError') setNotice('Microphone permission was denied.');
+      else setNotice('Could not start voice recording.');
+      cleanupVoiceRecording();
+    }
+  }
+
+  function stopVoiceRecording(send = true) {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) return;
+    cancelVoiceRecordingRef.current = !send;
+    if (recorder.state !== 'inactive') recorder.stop();
+    if (!send) {
+      // stream/timer cleaned in onstop
+    }
   }
 
   async function sendMessage(e?: React.FormEvent) {
@@ -752,6 +928,7 @@ export function ChatPage() {
       setActiveId(res.data.conversation.id);
       setTab('chats');
       setMobileShowList(false);
+      navigate('/messages');
     } catch (err: any) {
       setNotice(err?.response?.data?.message || 'Could not start conversation.');
     }
@@ -884,6 +1061,7 @@ export function ChatPage() {
   }
 
   const filteredConversations = conversations.filter(c => {
+    if (page === 'groups' && c.type !== 'group') return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     const other = otherMember(c);
@@ -908,11 +1086,56 @@ export function ChatPage() {
   const typingInActive = activeId ? (typingMap[activeId] || []).filter(id => id !== user?.id) : [];
   const typingLabel = typingInActive.length > 0 ? 'typing...' : null;
 
+  const navItems = [
+    { id: 'messages' as const, label: 'Messages', icon: MessageCircle, path: '/messages' },
+    { id: 'contacts' as const, label: 'Contacts', icon: Users, path: '/contacts' },
+    { id: 'calls' as const, label: 'Calls', icon: PhoneCall, path: '/calls' },
+    { id: 'groups' as const, label: 'Groups', icon: Users, path: '/groups' },
+    { id: 'settings' as const, label: 'Settings', icon: Settings, path: '/settings' },
+  ];
+
+  const isMessagesView = page === 'messages' || page === 'groups';
+  const showMobileBottomNav = !(isMessagesView && !mobileShowList);
+
   return (
-    <div className="h-[100dvh] bg-slate-100 p-1.5 dark:bg-slate-950 sm:p-4">
-      <div className="mx-auto flex h-full max-w-[1600px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 sm:rounded-3xl">
+    <div className="h-[100dvh] bg-slate-100 p-0 dark:bg-[#0F172A] sm:p-3">
+      <div className="mx-auto flex h-full max-w-[1680px] overflow-hidden border-slate-200/80 bg-white shadow-soft dark:border-slate-800/80 dark:bg-[#111C33] sm:rounded-3xl sm:border">
+        {/* Desktop navigation rail */}
+        <aside className="hidden w-[88px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#111C33] lg:flex">
+          <div className="flex h-[76px] items-center justify-center border-b border-slate-200 dark:border-slate-800/80">
+            <LogoMark className="h-11 w-11" />
+          </div>
+          <nav className="flex flex-1 flex-col gap-2 p-3">
+            {navItems.map(item => {
+              const activeNav = page === item.id || (item.id === 'settings' && page === 'profile');
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigate(item.path)}
+                  className={`flex min-h-[68px] flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white shadow-sm' : 'text-slate-500 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#16233D] dark:hover:text-white'}`}
+                  title={item.label}
+                >
+                  <Icon size={20} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+          <div className="border-t border-slate-200 p-3 dark:border-slate-800/80">
+            <button onClick={() => navigate('/profile')} className={`mb-2 flex min-h-[56px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${page === 'profile' ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-white dark:text-slate-400 dark:hover:bg-[#16233D] dark:hover:text-white'}`} title="Profile">
+              <UserCircle size={20} />
+              <span>Profile</span>
+            </button>
+            <button onClick={logout} className="flex min-h-[44px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-red-600 dark:text-slate-400 dark:hover:bg-[#16233D]" title="Log out">
+              <LogOut size={18} />
+              <span>Logout</span>
+            </button>
+          </div>
+        </aside>
+
         {/* Left column */}
-        <aside className={`${mobileShowList ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:flex md:w-[340px] lg:w-[360px]`}>
+        <aside className={`${(!isMessagesView || mobileShowList) ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#111C33] md:flex ${isMessagesView ? 'md:w-[340px] lg:w-[360px]' : 'md:flex-1'} ${showMobileBottomNav ? 'pb-20 lg:pb-0' : ''}`}>
           <div className="border-b border-slate-200 p-3 sm:p-4 dark:border-slate-800">
             <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
               <div className="flex min-w-0 items-center gap-3">
@@ -954,22 +1177,45 @@ export function ChatPage() {
               </div>
             )}
 
-            <div className="mt-4 grid grid-cols-4 gap-1.5 sm:gap-2">
-              {([
-                {id:'chats', icon: MessageSquarePlus, label:'Chats'},
-                {id:'friends', icon: Users, label:'Friends'},
-                {id:'requests', icon: UserPlus, label:'Requests'},
-                {id:'settings', icon: Settings, label:'Settings'},
-              ] as const).map(t => (
-                <button key={t.id} onClick={() => setTab(t.id)} className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-medium transition sm:text-[11px] ${tab===t.id ? 'bg-bora-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
-                  <t.icon size={16}/>
-                  <span className="leading-none">{t.label}</span>
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {page === 'groups' ? 'Groups' : page === 'contacts' ? 'Contacts' : page === 'settings' || page === 'profile' ? 'Account' : page === 'calls' ? 'Calls' : 'Messages'}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {page === 'groups' ? 'Your group conversations' : page === 'contacts' ? 'Friends and requests' : page === 'settings' || page === 'profile' ? 'Profile and preferences' : page === 'calls' ? 'Voice and video' : 'Recent conversations'}
+                </p>
+              </div>
+              {isMessagesView && (
+                <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={() => { setShowGroup(v=>!v); loadFriends(); }}>
+                  <Users size={14}/> New group
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
-          {tab === 'chats' && (
+          {page === 'calls' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <div className="mx-auto max-w-3xl">
+                <div className="mb-4">
+                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">Calls</h2>
+                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Voice and video calls with your contacts.</p>
+                </div>
+                <div className="card p-6 sm:p-8">
+                  <div className="flex flex-col items-center justify-center py-6 text-center">
+                    <div className="rounded-2xl bg-gradient-to-br from-bora-600 to-violet-500 p-4 text-white shadow-soft">
+                      <PhoneCall size={28} />
+                    </div>
+                    <h3 className="mt-4 text-lg font-semibold text-slate-900 dark:text-white">No call history yet</h3>
+                    <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Start a voice or video call from any direct conversation. Your recent calls will be easier to access from here in a future update.</p>
+                    <button className="btn-primary mt-5" onClick={() => navigate('/messages')}><MessageCircle size={16}/> Open messages</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'chats' && page !== 'calls' && (
             <>
               <div className="p-3 space-y-2">
                 <div className="relative">
@@ -1082,7 +1328,7 @@ export function ChatPage() {
             </div>
           )}
 
-          {tab === 'requests' && (
+          {(tab === 'requests' || page === 'contacts') && (
             <div className="flex-1 overflow-y-auto p-3">
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Incoming requests</div>
               {incoming.length === 0 && <div className="mb-4 p-3 text-sm text-slate-500">No incoming requests.</div>}
@@ -1173,7 +1419,7 @@ export function ChatPage() {
         </aside>
 
         {/* Center column */}
-        <main className={`${mobileShowList ? 'hidden md:flex' : 'flex'} min-w-0 flex-1 flex-col`}>
+        <main className={`${(!isMessagesView || mobileShowList) ? 'hidden md:flex' : 'flex'} min-w-0 flex-1 flex-col ${!isMessagesView ? 'md:hidden' : ''}`}>
           {!active ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               <div className="rounded-3xl bg-bora-50 p-6 dark:bg-bora-950/30">
@@ -1229,7 +1475,7 @@ export function ChatPage() {
                       {!mine && <div className="mr-2 mt-auto shrink-0"><Avatar src={getAssetUrl(m.sender_avatar)} name={m.sender_name || 'U'} size="sm" /></div>}
                       <div className={`group max-w-[88%] sm:max-w-[78%] ${mine ? 'items-end' : 'items-start'}`}>
                         {active.type === 'group' && !mine && <div className="mb-1 px-1 text-[11px] font-medium text-slate-500">{m.sender_name}</div>}
-                        <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-bora-600 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-slate-800 dark:text-slate-100 rounded-bl-md border border-slate-100 dark:border-slate-700'}`}>
+                        <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-[#16233D] dark:text-slate-100 rounded-bl-md border border-slate-200/80 dark:border-slate-700/70'}`}>
                           {m.reply_to && (
                             <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-white/60 bg-white/10 text-white/90' : 'border-bora-400 bg-slate-50 text-slate-500 dark:bg-slate-900/50 dark:text-slate-400'}`}>
                               {m.reply_to.is_deleted ? 'Deleted message' : (m.reply_to.body || 'Attachment')}
@@ -1254,6 +1500,14 @@ export function ChatPage() {
                                       {src && <button onClick={() => setMediaViewer({ url: src, type: 'video' })} className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-white/20 dark:hover:bg-black/20 rounded" title="Open full size"><X size={12}/></button>}
                                       {src ? <video src={src} className="max-h-72 w-full rounded-xl bg-black" controls preload="metadata" /> : <div className="text-xs opacity-80">Video (pending upload)</div>}
                                     </>
+                                  ) : a.mime_type.startsWith('audio/') ? (
+                                    <div className={`rounded-xl px-2 py-2 ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700/70'}`}>
+                                      <div className="mb-1 flex items-center gap-2 text-xs opacity-80">
+                                        <Mic size={13} />
+                                        <span className="truncate">{a.file_name || 'Voice message'}</span>
+                                      </div>
+                                      {src ? <audio controls preload="metadata" src={src} className="max-w-full w-[240px] sm:w-[280px]" /> : <div className="text-xs opacity-80">Audio (pending upload)</div>}
+                                    </div>
                                   ) : (
                                     src ? <a href={src} target="_blank" rel="noreferrer" className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm underline ${mine ? 'bg-white/10' : 'bg-slate-100 dark:bg-slate-700'}`}>
                                       <Paperclip size={14}/> {a.file_name}
@@ -1323,24 +1577,49 @@ export function ChatPage() {
               <form onSubmit={sendMessage} className="border-t border-slate-200 bg-white p-2 sm:p-3 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-end gap-1.5 sm:gap-2">
                   <input ref={fileInputRef} type="file" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
-                  <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl p-2.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach photo, video, or file"><Paperclip size={18}/></button>
-                  <textarea
-                    className="input max-h-36 min-h-[44px] flex-1 resize-y py-2.5 sm:py-3"
-                    placeholder={isOnlineState ? "Type a message..." : "Offline: type a message to queue it..."}
-                    value={text}
-                    onChange={e => handleTyping(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-                    rows={1}
-                  />
-                  <button type="submit" className="btn-primary inline-flex min-h-[44px] min-w-[48px] !px-3 !py-3 sm:!px-4" disabled={sending || (!text.trim() && !file)} title={isOnlineState ? "Send message" : "Queue message (will send when online)"}>
-                    <Send size={18}/>
-                  </button>
+                  <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl p-2.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach photo, video, or file" disabled={isRecordingVoice}><Paperclip size={18}/></button>
+
+                  {!isRecordingVoice ? (
+                    <>
+                      <textarea
+                        className="input max-h-36 min-h-[44px] flex-1 resize-y py-2.5 sm:py-3"
+                        placeholder={isOnlineState ? "Type a message..." : "Offline: type a message to queue it..."}
+                        value={text}
+                        onChange={e => handleTyping(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
+                        rows={1}
+                      />
+                      {text.trim() || file ? (
+                        <button type="submit" className="btn-primary inline-flex min-h-[44px] min-w-[48px] !px-3 !py-3 sm:!px-4" disabled={sending || (!text.trim() && !file)} title={isOnlineState ? "Send message" : "Queue message (will send when online)"}>
+                          <Send size={18}/>
+                        </button>
+                      ) : (
+                        <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-bora-600 to-violet-500 text-white hover:brightness-110" onClick={startVoiceRecording} title="Record voice message" aria-label="Record voice message">
+                          <Mic size={18}/>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex min-h-[44px] flex-1 items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm dark:border-red-900/40 dark:bg-red-950/20">
+                        <span className="inline-flex h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
+                        <span className="font-medium text-red-700 dark:text-red-300">Recording...</span>
+                        <span className="ml-auto font-mono text-xs text-red-600 dark:text-red-300">{formatDuration(recordingSeconds)}</span>
+                      </div>
+                      <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => stopVoiceRecording(false)} title="Cancel recording" aria-label="Cancel recording">
+                        <X size={18}/>
+                      </button>
+                      <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-bora-600 to-violet-500 text-white hover:brightness-110" onClick={() => stopVoiceRecording(true)} title="Send voice message" aria-label="Send voice message">
+                        <Send size={18}/>
+                      </button>
+                    </>
+                  )}
                 </div>
                 <div className="mt-2 hidden items-center justify-between px-1 text-[11px] text-slate-400 sm:flex">
-                  <span>{isOnlineState ? 'Press Enter to send, Shift+Enter for a new line' : 'You are offline. Queued messages will send automatically.'}</span>
+                  <span>{isRecordingVoice ? 'Recording voice message. Tap send to send or X to cancel.' : (isOnlineState ? 'Press Enter to send, Shift+Enter for a new line' : 'You are offline. Queued messages will send automatically.')}</span>
                   {pendingCount > 0 && <span className="font-medium text-amber-600 dark:text-amber-400">{pendingCount} queued</span>}
                 </div>
-                {pendingCount > 0 && !isOnlineState && <div className="mt-2 px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 sm:hidden">{pendingCount} queued</div>}
+                {pendingCount > 0 && !isOnlineState && !isRecordingVoice && <div className="mt-2 px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 sm:hidden">{pendingCount} queued</div>}
               </form>
             </>
           )}
@@ -1429,6 +1708,28 @@ export function ChatPage() {
           </>
         )}
       </div>
+
+      {/* Mobile bottom navigation */}
+      {showMobileBottomNav && (
+        <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 backdrop-blur dark:border-slate-800/80 dark:bg-[#111C33]/95 lg:hidden">
+          <div className="mx-auto grid max-w-xl grid-cols-6 gap-1">
+            {navItems.map(item => {
+              const activeNav = page === item.id || (item.id === 'settings' && page === 'profile');
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => { navigate(item.path); setMobileShowList(true); }}
+                  className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#16233D]'}`}
+                >
+                  <Icon size={18} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {mediaViewer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-3 sm:p-4" onClick={() => setMediaViewer(null)}>

@@ -6,8 +6,9 @@ import path from 'path';
 import fs from 'fs';
 import http from 'http';
 import rateLimit from 'express-rate-limit';
-import { env } from './config/env.js';
+import { env, getSanitizedDbConfig, getAllowedOrigins } from './config/env.js';
 import { pingDb } from './config/db.js';
+import { runMigrations } from './migrate.js';
 import { authRouter } from './routes/auth.js';
 import { usersRouter } from './routes/users.js';
 import { friendsRouter } from './routes/friends.js';
@@ -17,8 +18,19 @@ import { errorHandler, notFound } from './middleware/error.js';
 import { initSocket } from './socket/index.js';
 
 async function main() {
+  const dbCfg = getSanitizedDbConfig();
+  console.log(`[startup] DB target ${dbCfg.host}:${dbCfg.port} db=${dbCfg.database} user=${dbCfg.user} passwordSet=${dbCfg.passwordSet}`);
+
+  const autoMigrate = (process.env.AUTO_MIGRATE ?? 'true').toLowerCase() !== 'false';
+  if (autoMigrate) {
+    console.log('[startup] Running database migrations...');
+    await runMigrations();
+  } else {
+    console.log('[startup] AUTO_MIGRATE=false, skipping migrations.');
+  }
+
   await pingDb();
-  console.log('Database connected');
+  console.log('[startup] Database connected');
 
   const app = express();
   const server = http.createServer(app);
@@ -26,7 +38,17 @@ async function main() {
 
   app.set('trust proxy', 1);
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-  app.use(cors({ origin: env.clientOrigin, credentials: true }));
+  const allowedOrigins = getAllowedOrigins();
+  console.log(`[startup] CORS allowed origins: ${allowedOrigins.join(', ')}`);
+  app.use(cors({
+    origin(origin, callback) {
+      // Allow non-browser requests (no Origin header) and allowed web origins.
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) return callback(null, true);
+      return callback(null, false);
+    },
+    credentials: true,
+  }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
@@ -51,11 +73,23 @@ async function main() {
   app.use(errorHandler);
 
   server.listen(env.port, () => {
-    console.log(`BORA Messenger API listening on http://localhost:${env.port}`);
+    console.log(`[startup] BORA Messenger API listening on http://localhost:${env.port} (env=${env.nodeEnv})`);
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] unhandledRejection', (reason as any)?.message || reason);
+  console.error(reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[process] uncaughtException', (err as any)?.message || err);
+  console.error(err);
+});
+
 main().catch((err) => {
-  console.error('Failed to start server:', err);
+  const code = (err as any)?.code ? ` code=${(err as any).code}` : '';
+  console.error(`[startup] Failed to start server:${code}`, err?.message || err);
+  console.error(err);
   process.exit(1);
 });

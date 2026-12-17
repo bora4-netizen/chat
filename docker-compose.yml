@@ -27,8 +27,8 @@ services:
       PORT: 4000
       NODE_ENV: production
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost}
-      DB_HOST: db
-      DB_PORT: 3306
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-3306}
       DB_USER: root
       DB_PASSWORD: ${DB_PASSWORD:-bora_root_password}
       DB_NAME: ${DB_NAME:-bora_messenger}
@@ -38,6 +38,8 @@ services:
       API_URL: ${API_URL:-http://localhost}
     volumes:
       - uploads_data:/app/uploads
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "4000:4000"
 

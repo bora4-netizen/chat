@@ -9,15 +9,15 @@ import { ChatPage } from './pages/ChatPage';
 
 function Protected({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950">Loading Chattera...</div>;
+  if (loading) return <div className="flex min-h-[100dvh] items-center justify-center bg-slate-100 text-slate-500 dark:bg-[#0F172A] dark:text-slate-300">Loading Chattera...</div>;
   if (!user) return <Navigate to="/login" replace />;
   return children;
 }
 
 function PublicOnly({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950">Loading...</div>;
-  if (user) return <Navigate to="/" replace />;
+  if (loading) return <div className="flex min-h-[100dvh] items-center justify-center bg-slate-100 text-slate-500 dark:bg-[#0F172A] dark:text-slate-300">Loading...</div>;
+  if (user) return <Navigate to="/messages" replace />;
   return children;
 }
 
@@ -31,8 +31,14 @@ export default function App() {
             <Route path="/register" element={<PublicOnly><RegisterPage /></PublicOnly>} />
             <Route path="/forgot-password" element={<PublicOnly><ForgotPasswordPage /></PublicOnly>} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
-            <Route path="/" element={<Protected><ChatPage /></Protected>} />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="/" element={<Navigate to="/messages" replace />} />
+            <Route path="/messages" element={<Protected><ChatPage page="messages" /></Protected>} />
+            <Route path="/contacts" element={<Protected><ChatPage page="contacts" /></Protected>} />
+            <Route path="/calls" element={<Protected><ChatPage page="calls" /></Protected>} />
+            <Route path="/groups" element={<Protected><ChatPage page="groups" /></Protected>} />
+            <Route path="/profile" element={<Protected><ChatPage page="profile" /></Protected>} />
+            <Route path="/settings" element={<Protected><ChatPage page="settings" /></Protected>} />
+            <Route path="*" element={<Navigate to="/messages" replace />} />
           </Routes>
         </BrowserRouter>
       </AuthProvider>

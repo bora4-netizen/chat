@@ -8,11 +8,27 @@ import { env } from '../config/env.js';
 
 export const authRouter = Router();
 
+function normalizeCambodianPhone(input: string) {
+  let p = input.trim().replace(/[\s\-()]/g, '');
+  if (p.startsWith('+855')) p = '+855' + p.slice(4);
+  else if (p.startsWith('855')) p = '+855' + p.slice(3);
+  else if (p.startsWith('0')) p = '+855' + p.slice(1);
+  else if (/^\d{8,9}$/.test(p)) p = '+855' + p;
+  return p;
+}
+
+function isValidCambodianPhone(phone: string) {
+  // Cambodian mobile numbers in international format: +855 + 8-9 digits (without leading 0)
+  return /^\+855\d{8,9}$/.test(phone);
+}
+
 const registerSchema = z.object({
   displayName: z.string().min(2).max(100),
   username: z.string().min(3).max(50).regex(/^[a-zA-Z0-9_\.]+$/, 'Username may contain letters, numbers, dots, and underscores'),
   email: z.string().email(),
-  phone: z.string().min(6).max(30),
+  phone: z.string()
+    .transform(normalizeCambodianPhone)
+    .refine(isValidCambodianPhone, 'Please enter a valid Cambodian phone number (8-9 digits after +855).'),
   password: z.string().min(8).max(100),
 });
 
@@ -51,12 +67,14 @@ const loginSchema = z.object({
 
 authRouter.post('/login', asyncHandler(async (req, res) => {
   const { identifier, password } = loginSchema.parse(req.body);
-  const ident = identifier.toLowerCase().trim();
+  const rawIdent = identifier.trim();
+  const ident = rawIdent.toLowerCase();
+  const phoneCandidate = normalizeCambodianPhone(rawIdent);
   const [rows] = await pool.query<any[]>(
     `SELECT u.id, u.password_hash FROM users u
-     WHERE LOWER(u.email) = ? OR LOWER(u.username) = ? OR u.phone = ?
+     WHERE LOWER(u.email) = ? OR LOWER(u.username) = ? OR u.phone = ? OR u.phone = ?
      LIMIT 1`,
-    [ident, ident, identifier.trim()]
+    [ident, ident, rawIdent, phoneCandidate]
   );
   const user = rows[0];
   if (!user || !(await verifyPassword(password, user.password_hash))) {

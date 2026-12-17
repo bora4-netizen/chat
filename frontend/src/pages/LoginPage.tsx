@@ -42,35 +42,38 @@ export function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-bora-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0F172A]">
       <div className="mx-auto flex min-h-[100dvh] max-w-6xl items-center justify-center px-4 py-6 sm:py-10">
-        <div className="grid w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 sm:rounded-3xl lg:grid-cols-2">
-          <div className="relative hidden bg-bora-600 p-10 text-white lg:flex lg:flex-col lg:justify-between">
-            <div className="absolute inset-0 opacity-20" style={{backgroundImage:'radial-gradient(circle at 1px 1px, white 1px, transparent 0)', backgroundSize:'28px 28px'}} />
+        <div className="grid w-full max-w-5xl overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-panel dark:border-slate-800/80 dark:bg-[#111C33] lg:grid-cols-2">
+          <div className="relative hidden overflow-hidden bg-gradient-to-br from-bora-600 via-bora-600 to-violet-500 p-10 text-white lg:flex lg:flex-col lg:justify-between">
+            <div className="absolute -right-16 -top-16 h-56 w-56 rounded-full bg-white/10 blur-2xl" />
+            <div className="absolute -bottom-20 -left-10 h-64 w-64 rounded-full bg-teal-500/20 blur-3xl" />
+            <div className="absolute inset-0 opacity-20" style={{backgroundImage:'radial-gradient(circle at 1px 1px, white 1px, transparent 0)', backgroundSize:'26px 26px'}} />
             <div className="relative">
               <div className="flex items-center gap-3">
-                <div className="h-11 w-11 rounded-2xl bg-white/15 p-2 backdrop-blur">
+                <div className="h-11 w-11 rounded-2xl bg-white/15 p-2 ring-1 ring-white/20 backdrop-blur">
                   <svg viewBox="0 0 24 24" fill="none" className="h-full w-full"><path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5V13a3.5 3.5 0 0 1-3.5 3.5H9l-4 3.5V16.5A3.5 3.5 0 0 1 4 13V7.5Z" fill="currentColor"/></svg>
                 </div>
-                <span className="text-2xl font-bold">Chattera</span>
+                <span className="text-2xl font-bold tracking-tight">Chattera</span>
               </div>
-              <h1 className="mt-14 text-4xl font-bold leading-tight">Stay close to the people who matter.</h1>
-              <p className="mt-4 max-w-md text-bora-100">Real-time messaging, secure conversations, and a clean experience across all your devices.</p>
+              <p className="mt-14 inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white/90 ring-1 ring-white/15">Modern messaging for teams & friends</p>
+              <h1 className="mt-5 text-4xl font-bold leading-tight">Conversations, beautifully organized.</h1>
+              <p className="mt-4 max-w-md text-sm leading-6 text-blue-100">Fast, secure messaging with a clean experience across desktop and mobile. Stay close to the people who matter.</p>
             </div>
-            <div className="relative space-y-3 text-sm text-bora-100">
-              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Instant delivery & read receipts</div>
-              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Private one-to-one and group chats</div>
-              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Built with security in mind</div>
+            <div className="relative space-y-3 text-sm text-blue-100">
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-teal-300"/> Real-time messaging & read receipts</div>
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-teal-300"/> Private chats, groups, and calls</div>
+              <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-teal-300"/> Secure, reliable, and easy to use</div>
             </div>
           </div>
-          <div className="p-5 sm:p-8 md:p-10">
+          <div className="p-6 sm:p-8 md:p-10">
             <div className="flex items-start justify-between gap-3">
               <Logo />
               <button onClick={toggle} className="btn-secondary inline-flex min-h-[44px] min-w-[44px] !px-3 !py-2" aria-label="Toggle theme">
                 {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
               </button>
             </div>
-            <h2 className="mt-8 text-2xl font-bold text-slate-900 dark:text-white sm:mt-10">Welcome back</h2>
+            <h2 className="mt-8 text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:mt-10">Welcome back</h2>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to Chattera.</p>
 
             {!online && (
