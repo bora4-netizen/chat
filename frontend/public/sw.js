@@ -1,6 +1,6 @@
 /* BORA Messenger service worker - provides offline app shell and asset caching. */
-const CACHE_NAME = 'bora-shell-v1';
-const RUNTIME_CACHE = 'bora-runtime-v1';
+const CACHE_NAME = 'bora-shell-v2';
+const RUNTIME_CACHE = 'bora-runtime-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -14,7 +14,22 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      // Cache shell assets individually so one missing optional asset doesn't break offline install.
+      await Promise.all(
+        APP_SHELL.map(async (url) => {
+          try {
+            const req = new Request(url, { cache: 'reload' });
+            const res = await fetch(req);
+            if (res && res.ok) await cache.put(req, res);
+          } catch {
+            // Ignore missing/unreachable shell asset during install.
+          }
+        })
+      );
+      await self.skipWaiting();
+    })()
   );
 });
 
@@ -79,11 +94,22 @@ self.addEventListener('fetch', (event) => {
         try {
           const response = await fetch(request);
           const cache = await caches.open(CACHE_NAME);
-          cache.put('/index.html', response.clone());
+          if (response && response.ok) {
+            cache.put('/index.html', response.clone());
+            cache.put('/', response.clone());
+          }
           return response;
-        } catch (err) {
+        } catch {
           const cache = await caches.open(CACHE_NAME);
-          return (await cache.match(request)) || (await cache.match('/index.html')) || Response.error();
+          const cached =
+            (await cache.match(request, { ignoreSearch: true })) ||
+            (await cache.match('/index.html')) ||
+            (await cache.match('/'));
+          if (cached) return cached;
+          return new Response(
+            '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BORA Messenger</title></head><body style="font-family:system-ui;padding:24px;background:#0f172a;color:#fff"><h2>You are offline</h2><p>BORA Messenger needs an internet connection the first time you open it. After that, saved chats can open offline.</p></body></html>',
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
         }
       })()
     );

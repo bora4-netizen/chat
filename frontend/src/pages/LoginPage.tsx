@@ -43,8 +43,8 @@ export function LoginPage() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-bora-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
-      <div className="mx-auto flex min-h-screen max-w-6xl items-center justify-center px-4 py-10">
-        <div className="grid w-full max-w-5xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 lg:grid-cols-2">
+      <div className="mx-auto flex min-h-[100dvh] max-w-6xl items-center justify-center px-4 py-6 sm:py-10">
+        <div className="grid w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 sm:rounded-3xl lg:grid-cols-2">
           <div className="relative hidden bg-bora-600 p-10 text-white lg:flex lg:flex-col lg:justify-between">
             <div className="absolute inset-0 opacity-20" style={{backgroundImage:'radial-gradient(circle at 1px 1px, white 1px, transparent 0)', backgroundSize:'28px 28px'}} />
             <div className="relative">
@@ -63,14 +63,14 @@ export function LoginPage() {
               <div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-green-300"/> Built with security in mind</div>
             </div>
           </div>
-          <div className="p-8 sm:p-10">
-            <div className="flex items-start justify-between gap-4">
+          <div className="p-5 sm:p-8 md:p-10">
+            <div className="flex items-start justify-between gap-3">
               <Logo />
-              <button onClick={toggle} className="btn-secondary !px-3 !py-2" aria-label="Toggle theme">
+              <button onClick={toggle} className="btn-secondary inline-flex min-h-[44px] min-w-[44px] !px-3 !py-2" aria-label="Toggle theme">
                 {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
               </button>
             </div>
-            <h2 className="mt-10 text-2xl font-bold text-slate-900 dark:text-white">Welcome back</h2>
+            <h2 className="mt-8 text-2xl font-bold text-slate-900 dark:text-white sm:mt-10">Welcome back</h2>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Sign in to continue to BORA Messenger.</p>
 
             {!online && (
@@ -87,7 +87,7 @@ export function LoginPage() {
                 <input className="input" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="you@example.com" required />
               </div>
               <div>
-                <div className="mb-1.5 flex items-center justify-between">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                   <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">Password</label>
                   <Link to="/forgot-password" className="text-sm font-medium text-bora-600 hover:text-bora-700">Forgot password?</Link>
                 </div>

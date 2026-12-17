@@ -26,9 +26,9 @@ export function ForgotPasswordPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-10 dark:bg-slate-950">
+    <div className="min-h-[100dvh] bg-slate-50 px-4 py-6 dark:bg-slate-950 sm:py-10">
       <div className="mx-auto max-w-md">
-        <div className="card p-8">
+        <div className="card p-5 sm:p-8">
           <Logo />
           <h2 className="mt-8 text-2xl font-bold">Reset your password</h2>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Enter your email and we'll generate a reset link.</p>

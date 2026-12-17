@@ -58,7 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (cached) setUser(cached);
       try {
         await refreshMe();
-        connectSocket(token);
+        if (navigator.onLine) connectSocket(token);
       } catch (err: any) {
         // Only clear session on explicit auth rejection. Network/server hiccups should keep the local session.
         if (err?.response?.status === 401) {

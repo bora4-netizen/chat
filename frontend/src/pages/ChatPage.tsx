@@ -36,7 +36,7 @@ export function ChatPage() {
   const [typingMap, setTypingMap] = useState<Record<string, string[]>>({});
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
-  const [showRight, setShowRight] = useState(true);
+  const [showRight, setShowRight] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1280 : false));
   const [mobileShowList, setMobileShowList] = useState(true);
   const [msgSearch, setMsgSearch] = useState('');
   const [msgSearchResults, setMsgSearchResults] = useState<Message[]>([]);
@@ -909,18 +909,18 @@ export function ChatPage() {
   const typingLabel = typingInActive.length > 0 ? 'typing...' : null;
 
   return (
-    <div className="h-screen bg-slate-100 p-2 dark:bg-slate-950 sm:p-4">
-      <div className="mx-auto flex h-full max-w-[1600px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900">
+    <div className="h-[100dvh] bg-slate-100 p-1.5 dark:bg-slate-950 sm:p-4">
+      <div className="mx-auto flex h-full max-w-[1600px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft dark:border-slate-800 dark:bg-slate-900 sm:rounded-3xl">
         {/* Left column */}
         <aside className={`${mobileShowList ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:flex md:w-[340px] lg:w-[360px]`}>
-          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
+          <div className="border-b border-slate-200 p-3 sm:p-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
+              <div className="flex min-w-0 items-center gap-3">
                 <LogoMark className="h-10 w-10 shrink-0" />
                 <div className="min-w-0">
-                  <div className="font-bold text-slate-900 dark:text-white leading-tight">BORA <span className="text-bora-600">Messenger</span></div>
+                  <div className="font-bold leading-tight text-slate-900 dark:text-white">BORA <span className="text-bora-600">Messenger</span></div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                    <span className="truncate max-w-[140px]">{user?.display_name}</span>
+                    <span className="max-w-[140px] truncate sm:max-w-[180px]">{user?.display_name}</span>
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${isOnlineState ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'}`}>
                       {isOnlineState ? <Wifi size={10} /> : <WifiOff size={10} />}
                       {isOnlineState ? 'Online' : 'Offline'}
@@ -933,17 +933,17 @@ export function ChatPage() {
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 {installPrompt && !isInstalled && (
                   <button
                     onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}
-                    className="inline-flex items-center rounded-lg bg-bora-50 px-2.5 py-2 text-xs font-semibold text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300"
+                    className="inline-flex min-h-[40px] items-center rounded-lg bg-bora-50 px-2.5 py-2 text-xs font-semibold text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300"
                     title="Install app"
                   >Install</button>
                 )}
-                <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
-                <button onClick={requestNotificationPermission} className={`rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title={notificationPermission === 'granted' ? 'Notifications enabled' : 'Enable notifications'}>{notificationPermission === 'granted' ? <Bell size={18} /> : <BellOff size={18}/>}</button>
-                <button onClick={logout} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Log out"><LogOut size={18}/></button>
+                <button onClick={toggle} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
+                <button onClick={requestNotificationPermission} className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title={notificationPermission === 'granted' ? 'Notifications enabled' : 'Enable notifications'}>{notificationPermission === 'granted' ? <Bell size={18} /> : <BellOff size={18}/>}</button>
+                <button onClick={logout} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Log out"><LogOut size={18}/></button>
               </div>
             </div>
 
@@ -954,16 +954,16 @@ export function ChatPage() {
               </div>
             )}
 
-            <div className="mt-4 grid grid-cols-4 gap-2">
+            <div className="mt-4 grid grid-cols-4 gap-1.5 sm:gap-2">
               {([
                 {id:'chats', icon: MessageSquarePlus, label:'Chats'},
                 {id:'friends', icon: Users, label:'Friends'},
                 {id:'requests', icon: UserPlus, label:'Requests'},
                 {id:'settings', icon: Settings, label:'Settings'},
               ] as const).map(t => (
-                <button key={t.id} onClick={() => setTab(t.id)} className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 text-[11px] font-medium transition ${tab===t.id ? 'bg-bora-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
+                <button key={t.id} onClick={() => setTab(t.id)} className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-medium transition sm:text-[11px] ${tab===t.id ? 'bg-bora-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`} title={t.label}>
                   <t.icon size={16}/>
-                  <span>{t.label}</span>
+                  <span className="leading-none">{t.label}</span>
                 </button>
               ))}
             </div>
@@ -1093,8 +1093,8 @@ export function ChatPage() {
                     <div className="truncate text-sm font-semibold">{r.display_name}</div>
                     <div className="truncate text-xs text-slate-500">@{r.username}</div>
                   </div>
-                  <button className="rounded-lg bg-bora-600 p-2 text-white hover:bg-bora-700" onClick={() => acceptRequest(r.id)} title="Accept"><Check size={14}/></button>
-                  <button className="rounded-lg bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300" onClick={() => rejectRequest(r.id)} title="Reject"><X size={14}/></button>
+                  <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-bora-600 p-2 text-white hover:bg-bora-700" onClick={() => acceptRequest(r.id)} title="Accept" aria-label="Accept request"><Check size={16}/></button>
+                  <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300" onClick={() => rejectRequest(r.id)} title="Reject" aria-label="Reject request"><X size={16}/></button>
                 </div>
               ))}
               <div className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-slate-400">Outgoing requests</div>
@@ -1142,9 +1142,9 @@ export function ChatPage() {
               </form>
               <div className="mt-6 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
                 <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Account</div>
-                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Mail size={14}/> {user?.email}</div>
-                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Phone size={14}/> {user?.phone}</div>
-                <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><AtSign size={14}/> {user?.username}</div>
+                <div className="flex min-w-0 items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Mail size={14} className="shrink-0"/> <span className="min-w-0 break-all">{user?.email}</span></div>
+                <div className="flex min-w-0 items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><Phone size={14} className="shrink-0"/> <span className="min-w-0 break-all">{user?.phone}</span></div>
+                <div className="flex min-w-0 items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><AtSign size={14} className="shrink-0"/> <span className="min-w-0 break-all">{user?.username}</span></div>
               </div>
               <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">App</div>
@@ -1162,9 +1162,9 @@ export function ChatPage() {
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Blocked users</div>
                 {blockedUsers.length === 0 && <div className="text-sm text-slate-500">No blocked users.</div>}
                 {blockedUsers.map((b:any) => (
-                  <div key={b.id} className="mb-2 flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate">{b.display_name} (@{b.username})</span>
-                    <button className="text-xs font-medium text-bora-600 hover:underline" onClick={() => unblock(b.blocked_id)}>Unblock</button>
+                  <div key={b.id} className="mb-2 flex items-center justify-between gap-3 text-sm">
+                    <span className="min-w-0 truncate">{b.display_name} (@{b.username})</span>
+                    <button className="inline-flex min-h-[36px] shrink-0 items-center text-xs font-medium text-bora-600 hover:underline" onClick={() => unblock(b.blocked_id)}>Unblock</button>
                   </div>
                 ))}
               </div>
@@ -1188,23 +1188,23 @@ export function ChatPage() {
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-                <div className="flex items-center gap-3 min-w-0">
-                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden" onClick={() => setMobileShowList(true)} aria-label="Back to conversations"><ArrowLeft size={18}/></button>
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-2 py-2 dark:border-slate-800 sm:px-4 sm:py-3">
+                <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+                  <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden" onClick={() => setMobileShowList(true)} aria-label="Back to conversations"><ArrowLeft size={18}/></button>
                   <Avatar src={convAvatar(active)} name={convTitle(active)} />
                   <div className="min-w-0">
                     <div className="truncate font-semibold text-slate-900 dark:text-white">{convTitle(active)}</div>
                     <div className="truncate text-xs text-slate-500">
-                      {typingLabel ? <span className="text-bora-600 font-medium">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="text-emerald-600 font-medium">Online</span> : <span className="text-slate-500">{activeOther?.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'}</span>)}
+                      {typingLabel ? <span className="font-medium text-bora-600">{typingLabel}</span> : active.type === 'group' ? `${active.members.length} members` : (activeOther && onlineIds.has(activeOther.id) ? <span className="font-medium text-emerald-600">Online</span> : <span className="text-slate-500">{activeOther?.last_seen_at ? `Last seen ${formatTime(activeOther.last_seen_at)}` : 'Offline'}</span>)}
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation details" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
+                <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                  <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation details" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
                   {active.type === 'direct' && activeOther && (
                     <>
-                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Voice call" : "Voice call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('voice'); }}><Phone size={18}/></button>
-                      <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Video call" : "Video call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('video'); }}><Video size={18}/></button>
+                      <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Voice call" : "Voice call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('voice'); }}><Phone size={18}/></button>
+                      <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800" title={isOnlineState ? "Video call" : "Video call (requires internet)"} disabled={!isOnlineState} onClick={() => { if (!navigator.onLine) { setNotice('Calls require an internet connection.'); return; } startCall('video'); }}><Video size={18}/></button>
                     </>
                   )}
                 </div>
@@ -1219,15 +1219,15 @@ export function ChatPage() {
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto bg-slate-50/70 p-4 dark:bg-slate-950/30">
+              <div className="flex-1 overflow-y-auto bg-slate-50/70 p-3 dark:bg-slate-950/30 sm:p-4">
                 {loadingMessages && <div className="py-8 text-center text-sm text-slate-500">Loading messages...</div>}
                 {!loadingMessages && messages.length === 0 && <div className="py-10 text-center text-sm text-slate-500">No messages yet. Say hello!</div>}
                 {messages.map(m => {
                   const mine = m.sender_id === user?.id;
                   return (
                     <div key={m.id} className={`mb-3 flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                      {!mine && <div className="mr-2 mt-auto"><Avatar src={getAssetUrl(m.sender_avatar)} name={m.sender_name || 'U'} size="sm" /></div>}
-                      <div className={`group max-w-[78%] ${mine ? 'items-end' : 'items-start'}`}>
+                      {!mine && <div className="mr-2 mt-auto shrink-0"><Avatar src={getAssetUrl(m.sender_avatar)} name={m.sender_name || 'U'} size="sm" /></div>}
+                      <div className={`group max-w-[88%] sm:max-w-[78%] ${mine ? 'items-end' : 'items-start'}`}>
                         {active.type === 'group' && !mine && <div className="mb-1 px-1 text-[11px] font-medium text-slate-500">{m.sender_name}</div>}
                         <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-bora-600 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-slate-800 dark:text-slate-100 rounded-bl-md border border-slate-100 dark:border-slate-700'}`}>
                           {m.reply_to && (
@@ -1287,11 +1287,11 @@ export function ChatPage() {
                           )}
                         </div>
                         {!m.is_deleted && (
-                          <div className={`mt-1 flex gap-1 opacity-0 transition group-hover:opacity-100 ${mine ? 'justify-end' : 'justify-start'}`}>
-                            {!((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Reply" onClick={() => { setReplyTo(m); setEditing(null); }}><Reply size={13}/></button>}
-                            {mine && m.type === 'text' && !((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Edit" onClick={() => { setEditing(m); setText(m.body || ''); setReplyTo(null); }}><Edit3 size={13}/></button>}
-                            {mine && !((m as any)._pending || (m as any)._failed) && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Delete" onClick={async () => { await api.delete(`/conversations/${active.id}/messages/${m.id}`); }}><Trash2 size={13}/></button>}
-                            {mine && (m as any)._failed && <button className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Discard failed message" onClick={async () => { await deleteMessageLocal(m.id); await removeFromOutbox(m.id).catch(()=>{}); setMessages(prev => prev.filter(x => x.id !== m.id)); refreshPendingCount(); }}><Trash2 size={13}/></button>}
+                          <div className={`mt-1 flex gap-1 opacity-100 transition md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 ${mine ? 'justify-end' : 'justify-start'}`}>
+                            {!((m as any)._pending || (m as any)._failed) && <button className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Reply" onClick={() => { setReplyTo(m); setEditing(null); }}><Reply size={14}/></button>}
+                            {mine && m.type === 'text' && !((m as any)._pending || (m as any)._failed) && <button className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800" title="Edit" onClick={() => { setEditing(m); setText(m.body || ''); setReplyTo(null); }}><Edit3 size={14}/></button>}
+                            {mine && !((m as any)._pending || (m as any)._failed) && <button className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Delete" onClick={async () => { await api.delete(`/conversations/${active.id}/messages/${m.id}`); }}><Trash2 size={14}/></button>}
+                            {mine && (m as any)._failed && <button className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30" title="Discard failed message" onClick={async () => { await deleteMessageLocal(m.id); await removeFromOutbox(m.id).catch(()=>{}); setMessages(prev => prev.filter(x => x.id !== m.id)); refreshPendingCount(); }}><Trash2 size={14}/></button>}
                           </div>
                         )}
                       </div>
@@ -1320,26 +1320,27 @@ export function ChatPage() {
                 </div>
               )}
 
-              <form onSubmit={sendMessage} className="border-t border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-end gap-2">
+              <form onSubmit={sendMessage} className="border-t border-slate-200 bg-white p-2 sm:p-3 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-end gap-1.5 sm:gap-2">
                   <input ref={fileInputRef} type="file" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
-                  <button type="button" className="rounded-xl p-3 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach photo, video, or file"><Paperclip size={18}/></button>
+                  <button type="button" className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl p-2.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => fileInputRef.current?.click()} title="Attach photo, video, or file"><Paperclip size={18}/></button>
                   <textarea
-                    className="input max-h-36 min-h-[48px] flex-1 resize-y py-3"
+                    className="input max-h-36 min-h-[44px] flex-1 resize-y py-2.5 sm:py-3"
                     placeholder={isOnlineState ? "Type a message..." : "Offline: type a message to queue it..."}
                     value={text}
                     onChange={e => handleTyping(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
                     rows={1}
                   />
-                  <button type="submit" className="btn-primary !px-4 !py-3 min-w-[52px]" disabled={sending || (!text.trim() && !file)} title={isOnlineState ? "Send message" : "Queue message (will send when online)"}>
+                  <button type="submit" className="btn-primary inline-flex min-h-[44px] min-w-[48px] !px-3 !py-3 sm:!px-4" disabled={sending || (!text.trim() && !file)} title={isOnlineState ? "Send message" : "Queue message (will send when online)"}>
                     <Send size={18}/>
                   </button>
                 </div>
-                <div className="mt-2 flex items-center justify-between px-1 text-[11px] text-slate-400">
+                <div className="mt-2 hidden items-center justify-between px-1 text-[11px] text-slate-400 sm:flex">
                   <span>{isOnlineState ? 'Press Enter to send, Shift+Enter for a new line' : 'You are offline. Queued messages will send automatically.'}</span>
                   {pendingCount > 0 && <span className="font-medium text-amber-600 dark:text-amber-400">{pendingCount} queued</span>}
                 </div>
+                {pendingCount > 0 && !isOnlineState && <div className="mt-2 px-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 sm:hidden">{pendingCount} queued</div>}
               </form>
             </>
           )}
@@ -1352,7 +1353,7 @@ export function ChatPage() {
             <aside className="fixed inset-y-0 right-0 z-40 flex w-[320px] max-w-[90vw] flex-col border-l border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 xl:static xl:z-auto xl:shadow-none">
             <div className="flex items-center justify-between border-b border-slate-200 p-4 dark:border-slate-800">
               <h3 className="font-semibold text-slate-900 dark:text-white">Conversation info</h3>
-              <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden" onClick={() => setShowRight(false)} aria-label="Close details"><X size={18}/></button>
+              <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden" onClick={() => setShowRight(false)} aria-label="Close details"><X size={18}/></button>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
               <div className="flex flex-col items-center text-center">
@@ -1430,13 +1431,13 @@ export function ChatPage() {
       </div>
 
       {mediaViewer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4" onClick={() => setMediaViewer(null)}>
-          <div className="relative max-w-full max-h-full flex items-center justify-center" onClick={e => e.stopPropagation()}>
-            <button onClick={() => setMediaViewer(null)} className="absolute top-0 right-0 z-10 p-3 bg-white/10 hover:bg-white/20 rounded-full text-white backdrop-blur" title="Close"><X size={24}/></button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-3 sm:p-4" onClick={() => setMediaViewer(null)}>
+          <div className="relative flex max-h-full max-w-full items-center justify-center" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setMediaViewer(null)} className="absolute right-2 top-2 z-10 inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-black/50 p-2 text-white backdrop-blur hover:bg-black/70" title="Close" aria-label="Close media viewer"><X size={22}/></button>
             {mediaViewer.type === 'image' ? (
-              <img src={mediaViewer.url} className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" alt="Media" />
+              <img src={mediaViewer.url} className="max-h-[85dvh] max-w-full rounded-lg object-contain shadow-2xl" alt="Media" />
             ) : (
-              <video src={mediaViewer.url} className="max-w-full max-h-full object-contain rounded-lg shadow-2xl" controls autoPlay />
+              <video src={mediaViewer.url} className="max-h-[85dvh] max-w-full rounded-lg object-contain shadow-2xl" controls autoPlay />
             )}
           </div>
         </div>
@@ -1452,14 +1453,14 @@ export function ChatPage() {
             <div className="flex items-center justify-center mb-6">
               <Avatar src={getAssetUrl(callData.caller_avatar) || null} name={callData.caller_name || 'Unknown'} size="lg" />
             </div>
-            <h2 className="text-3xl font-bold text-white mb-1">Incoming {callData.type === 'video' ? 'Video' : 'Voice'} Call</h2>
-            <div className="text-xl text-slate-300 mb-8">{callData.caller_name || 'Unknown'}</div>
-            <div className="flex gap-4">
-              <button onClick={declineIncomingCall} className="w-20 h-20 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center text-white shadow-lg transition">
-                <Phone size={32}/>
+            <h2 className="mb-1 text-2xl font-bold text-white sm:text-3xl">Incoming {callData.type === 'video' ? 'Video' : 'Voice'} Call</h2>
+            <div className="mb-8 text-lg text-slate-300 sm:text-xl">{callData.caller_name || 'Unknown'}</div>
+            <div className="flex items-center justify-center gap-6 sm:gap-8">
+              <button onClick={declineIncomingCall} className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-lg transition hover:bg-red-700 sm:h-20 sm:w-20" aria-label="Decline call">
+                <Phone size={30}/>
               </button>
-              <button onClick={acceptIncomingCall} className="w-20 h-20 rounded-full bg-green-600 hover:bg-green-700 flex items-center justify-center text-white shadow-lg transition">
-                <Phone size={32}/>
+              <button onClick={acceptIncomingCall} className="flex h-16 w-16 items-center justify-center rounded-full bg-green-600 text-white shadow-lg transition hover:bg-green-700 sm:h-20 sm:w-20" aria-label="Accept call">
+                <Phone size={30}/>
               </button>
             </div>
           </div>
@@ -1468,55 +1469,57 @@ export function ChatPage() {
 
       {/* Active call screen */}
       {callState === 'active' && callData && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950 p-4">
-          <div className="w-full max-w-2xl h-full max-h-full flex flex-col">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950 p-2 sm:p-4">
+          <div className="flex h-full max-h-full w-full max-w-2xl flex-col">
             {/* Header */}
-            <div className="flex items-center justify-between p-6 border-b border-slate-800">
-              <div className="flex items-center gap-4">
-                <div className="flex flex-col">
-                  <h2 className="text-xl font-bold text-white">{callData.caller_name || callData.callee_name || 'Call'}</h2>
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 p-4 sm:items-center sm:p-6">
+              <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg font-bold text-white sm:text-xl">{callData.caller_name || callData.callee_name || 'Call'}</h2>
                   <div className="flex items-center gap-2 text-sm text-slate-400">
                     <span className={`h-2 w-2 rounded-full ${callState === 'active' ? 'bg-green-500' : 'bg-slate-500'}`} />
                     <span id="call-status">{callData.type === 'video' ? 'Video Call' : 'Voice Call'}</span>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-2xl font-mono text-white" id="call-duration">{formatDuration(callDuration)}</div>
-                  <div className="text-sm text-slate-400">Call duration</div>
+                <div className="sm:text-right">
+                  <div className="font-mono text-xl text-white sm:text-2xl" id="call-duration">{formatDuration(callDuration)}</div>
+                  <div className="text-xs text-slate-400 sm:text-sm">Call duration</div>
                 </div>
               </div>
-              <button onClick={endCall} className="w-12 h-12 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center text-white shadow-lg transition" title="End call">
-                <Phone size={24}/>
+              <button onClick={endCall} className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-lg transition hover:bg-red-700" title="End call" aria-label="End call">
+                <Phone size={22}/>
               </button>
             </div>
 
             {/* Media area */}
-            <div className="flex-1 relative bg-black p-2">
+            <div className="relative min-h-[220px] flex-1 bg-black p-2">
               {localStream && (
-                <div className="absolute top-2 left-2 w-32 h-24 rounded-lg overflow-hidden border border-slate-600 bg-gray-800">
+                <div className="absolute left-2 top-2 z-10 h-20 w-28 overflow-hidden rounded-lg border border-slate-600 bg-gray-800 sm:h-24 sm:w-32">
                   {callData.type === 'video' ? (
-                    <video ref={localVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                    <video ref={localVideoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
-                      <Phone size={24} className="mb-2"/><div className="text-xs">You</div>
+                    <div className="flex h-full w-full flex-col items-center justify-center bg-slate-800 text-slate-400">
+                      <Phone size={20} className="mb-1"/>
+                      <div className="text-[11px]">You</div>
                     </div>
                   )}
                 </div>
               )}
               {remoteStream && (
-                <div className="absolute top-2 right-2 w-32 h-24 rounded-lg overflow-hidden border border-slate-600 bg-gray-800">
+                <div className="absolute right-2 top-2 z-10 h-20 w-28 overflow-hidden rounded-lg border border-slate-600 bg-gray-800 sm:h-24 sm:w-32">
                   {callData.type === 'video' ? (
-                    <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+                    <video ref={remoteVideoRef} autoPlay playsInline className="h-full w-full object-cover" />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
-                      <Phone size={24} className="mb-2"/><div className="text-xs">{callData.caller_name || 'Caller'}</div>
+                    <div className="flex h-full w-full flex-col items-center justify-center bg-slate-800 text-slate-400">
+                      <Phone size={20} className="mb-1"/>
+                      <div className="text-[11px]">{callData.caller_name || 'Caller'}</div>
                     </div>
                   )}
                 </div>
               )}
               {!localStream && !remoteStream && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-600">
-                  <Phone size={64} className="mb-4 opacity-50"/>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-500">
+                  <Phone size={56} className="mb-4 opacity-50"/>
                   <div className="text-sm">Connecting...</div>
                 </div>
               )}
@@ -1560,9 +1563,9 @@ export function ChatPage() {
       )}
 
       {notice && (
-        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-lg">
-          <span>{notice}</span>
-          <button onClick={() => setNotice('')} className="text-slate-300 hover:text-white"><X size={14}/></button>
+        <div className="fixed bottom-3 left-3 right-3 z-50 flex items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-lg sm:left-auto sm:right-4 sm:bottom-4 sm:max-w-sm">
+          <span className="min-w-0 flex-1">{notice}</span>
+          <button onClick={() => setNotice('')} className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center text-slate-300 hover:text-white" aria-label="Dismiss notice"><X size={16}/></button>
         </div>
       )}
     </div>

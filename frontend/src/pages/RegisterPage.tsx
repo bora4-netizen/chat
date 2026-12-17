@@ -38,9 +38,9 @@ export function RegisterPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-bora-50 via-white to-slate-100 px-4 py-10 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
+    <div className="min-h-[100dvh] bg-gradient-to-br from-bora-50 via-white to-slate-100 px-4 py-6 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 sm:py-10">
       <div className="mx-auto max-w-2xl">
-        <div className="card p-8 sm:p-10">
+        <div className="card p-5 sm:p-8 md:p-10">
           <Logo />
           <h2 className="mt-8 text-2xl font-bold">Create your BORA account</h2>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Join BORA Messenger and start chatting securely.</p>
