@@ -23,6 +23,36 @@ friendsRouter.get('/', requireAuth, asyncHandler(async (req, res) => {
   res.json({ friends: rows });
 }));
 
+// Suggested people (real users; excludes self, friends, blocked, pending requests)
+friendsRouter.get('/suggestions', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const limit = Math.min(Number(req.query.limit) || 12, 30);
+  const [rows] = await pool.query<any[]>(
+    `SELECT u.id, u.username, u.last_seen_at, p.display_name, p.avatar_url, p.status_message, p.bio
+     FROM users u
+     JOIN user_profiles p ON p.user_id = u.id
+     WHERE u.id != ?
+       AND NOT EXISTS (
+         SELECT 1 FROM friendships f
+         WHERE (f.user_a_id = LEAST(u.id, ?) AND f.user_b_id = GREATEST(u.id, ?))
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM blocked_users b
+         WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM friend_requests fr
+         WHERE fr.status = 'pending' AND (
+           (fr.sender_id = ? AND fr.receiver_id = u.id) OR (fr.sender_id = u.id AND fr.receiver_id = ?)
+         )
+       )
+     ORDER BY u.created_at DESC
+     LIMIT ?`,
+    [me, me, me, me, me, me, me, limit]
+  );
+  res.json({ users: rows });
+}));
+
 friendsRouter.get('/requests', requireAuth, asyncHandler(async (req, res) => {
   const userId = req.user!.userId;
   const [incoming] = await pool.query<any[]>(

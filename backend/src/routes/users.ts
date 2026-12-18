@@ -61,22 +61,99 @@ usersRouter.post('/me/avatar', requireAuth, upload.single('avatar'), asyncHandle
   res.json({ user: await getUserById(req.user!.userId) });
 }));
 
-// Search users by username/email/phone (registered users only)
+// Search users by username/display name/email/phone (registered users only)
 usersRouter.get('/search', requireAuth, asyncHandler(async (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
   if (!q || q.length < 2) return res.json({ users: [] });
   const like = `%${q}%`;
+  const me = req.user!.userId;
   const [rows] = await pool.query<any[]>(
     `SELECT u.id, u.username, u.email, u.phone, u.last_seen_at,
-            p.display_name, p.avatar_url, p.status_message
+            p.display_name, p.avatar_url, p.status_message, p.bio
      FROM users u
      JOIN user_profiles p ON p.user_id = u.id
      WHERE u.id != ?
-       AND (LOWER(u.username) LIKE ? OR LOWER(u.email) LIKE ? OR u.phone LIKE ?)
+       AND (
+         LOWER(u.username) LIKE ?
+         OR LOWER(u.email) LIKE ?
+         OR u.phone LIKE ?
+         OR LOWER(p.display_name) LIKE ?
+       )
+     ORDER BY p.display_name ASC
      LIMIT 20`,
-    [req.user!.userId, like, like, like]
+    [me, like, like, like, like]
   );
   res.json({ users: rows });
+}));
+
+// Relationship-aware profile (for add-friend preview / QR lookup)
+usersRouter.get('/:id/profile', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const otherId = String(req.params.id);
+  const [rows] = await pool.query<any[]>(
+    `SELECT u.id, u.username, u.last_seen_at, u.created_at,
+            p.display_name, p.avatar_url, p.bio, p.status_message
+     FROM users u JOIN user_profiles p ON p.user_id = u.id
+     WHERE u.id = ? LIMIT 1`,
+    [otherId]
+  );
+  if (!rows[0]) return res.status(404).json({ message: 'User not found' });
+
+  const [a, b] = me < otherId ? [me, otherId] : [otherId, me];
+  const [[friend]] = await Promise.all([
+    pool.query<any[]>(`SELECT id FROM friendships WHERE user_a_id=? AND user_b_id=? LIMIT 1`, [a, b]).then(r => r[0] as any[]),
+  ]);
+  const [outReqRows] = await pool.query<any[]>(`SELECT id, status FROM friend_requests WHERE sender_id=? AND receiver_id=? AND status='pending' LIMIT 1`, [me, otherId]);
+  const [inReqRows] = await pool.query<any[]>(`SELECT id, status FROM friend_requests WHERE sender_id=? AND receiver_id=? AND status='pending' LIMIT 1`, [otherId, me]);
+  const [blockedRows] = await pool.query<any[]>(`SELECT id FROM blocked_users WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?) LIMIT 1`, [me, otherId, otherId, me]);
+
+  let relationship: 'self' | 'friends' | 'request_sent' | 'request_received' | 'blocked' | 'none' = 'none';
+  if (me === otherId) relationship = 'self';
+  else if (blockedRows[0]) relationship = 'blocked';
+  else if (friend) relationship = 'friends';
+  else if (outReqRows[0]) relationship = 'request_sent';
+  else if (inReqRows[0]) relationship = 'request_received';
+
+  res.json({
+    user: rows[0],
+    relationship,
+    requestId: inReqRows[0]?.id || outReqRows[0]?.id || null,
+  });
+}));
+
+// QR/lookup by username (safe public identifier)
+usersRouter.get('/lookup/:username', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const username = String(req.params.username || '').trim().toLowerCase();
+  if (!username) return res.status(400).json({ message: 'Username is required.' });
+  const [rows] = await pool.query<any[]>(
+    `SELECT u.id FROM users u WHERE LOWER(u.username) = ? LIMIT 1`,
+    [username]
+  );
+  if (!rows[0]) return res.status(404).json({ message: 'User not found.' });
+  // reuse profile response shape
+  req.params.id = rows[0].id;
+  // forward logic by querying directly
+  const otherId = rows[0].id;
+  const [urows] = await pool.query<any[]>(
+    `SELECT u.id, u.username, u.last_seen_at, u.created_at,
+            p.display_name, p.avatar_url, p.bio, p.status_message
+     FROM users u JOIN user_profiles p ON p.user_id = u.id
+     WHERE u.id = ? LIMIT 1`,
+    [otherId]
+  );
+  const [a, b] = me < otherId ? [me, otherId] : [otherId, me];
+  const [friendRows] = await pool.query<any[]>(`SELECT id FROM friendships WHERE user_a_id=? AND user_b_id=? LIMIT 1`, [a, b]);
+  const [outReqRows] = await pool.query<any[]>(`SELECT id, status FROM friend_requests WHERE sender_id=? AND receiver_id=? AND status='pending' LIMIT 1`, [me, otherId]);
+  const [inReqRows] = await pool.query<any[]>(`SELECT id, status FROM friend_requests WHERE sender_id=? AND receiver_id=? AND status='pending' LIMIT 1`, [otherId, me]);
+  const [blockedRows] = await pool.query<any[]>(`SELECT id FROM blocked_users WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?) LIMIT 1`, [me, otherId, otherId, me]);
+  let relationship: 'self' | 'friends' | 'request_sent' | 'request_received' | 'blocked' | 'none' = 'none';
+  if (me === otherId) relationship = 'self';
+  else if (blockedRows[0]) relationship = 'blocked';
+  else if (friendRows[0]) relationship = 'friends';
+  else if (outReqRows[0]) relationship = 'request_sent';
+  else if (inReqRows[0]) relationship = 'request_received';
+  res.json({ user: urows[0], relationship, requestId: inReqRows[0]?.id || outReqRows[0]?.id || null });
 }));
 
 usersRouter.get('/:id', requireAuth, asyncHandler(async (req, res) => {

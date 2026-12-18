@@ -132,11 +132,11 @@ conversationsRouter.get('/:id/messages', requireAuth, asyncHandler(async (req, r
   const before = req.query.before ? String(req.query.before) : null;
 
   let query = `SELECT m.id, m.conversation_id, m.sender_id, m.type, m.body, m.reply_to_id,
-                      m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id,
+                      m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id, m.expires_at,
                       p.display_name as sender_name, p.avatar_url as sender_avatar
                FROM messages m
                JOIN user_profiles p ON p.user_id = m.sender_id
-               WHERE m.conversation_id = ?`;
+               WHERE m.conversation_id = ? AND (m.expires_at IS NULL OR m.expires_at > NOW())`;
   const params: any[] = [convId];
   if (before) { query += ` AND m.created_at < ?`; params.push(before); }
   query += ` ORDER BY m.created_at DESC LIMIT ?`;
@@ -145,7 +145,7 @@ conversationsRouter.get('/:id/messages', requireAuth, asyncHandler(async (req, r
   const [rows] = await pool.query<any[]>(query, params);
   const messages = rows.reverse();
 
-  // Attachments
+  // Attachments + reactions + pins
   for (const m of messages) {
     const [atts] = await pool.query<any[]>(
       `SELECT id, file_name, file_path, mime_type, size_bytes FROM message_attachments WHERE message_id = ?`,
@@ -159,6 +159,8 @@ conversationsRouter.get('/:id/messages', requireAuth, asyncHandler(async (req, r
     } else {
       m.reply_to = null;
     }
+    try { m.reactions = await getReactionsForMessage(m.id); } catch { m.reactions = []; }
+    try { m.pin = await getPinForMessage(m.id); } catch { m.pin = null; }
   }
   res.json({ messages });
 }));
@@ -212,10 +214,16 @@ conversationsRouter.post('/:id/messages', requireAuth, attachmentUpload.single('
 
   const msgId = newId();
   const type = req.file ? (req.file.mimetype.startsWith('image/') ? 'image' : 'file') : (parsed.type || 'text');
+  let expiresAt: Date | null = null;
+  try {
+    const [convSettings] = await pool.query<any[]>(`SELECT disappearing_seconds FROM conversations WHERE id = ? LIMIT 1`, [convId]);
+    const sec = Number(convSettings[0]?.disappearing_seconds || 0);
+    if (sec > 0) expiresAt = new Date(Date.now() + sec * 1000);
+  } catch { /* column may not exist yet */ }
   try {
     await pool.execute(
-      `INSERT INTO messages (id, conversation_id, sender_id, type, body, reply_to_id, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [msgId, convId, me, type, body || null, parsed.replyToId || null, parsed.clientId || null]
+      `INSERT INTO messages (id, conversation_id, sender_id, type, body, reply_to_id, client_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [msgId, convId, me, type, body || null, parsed.replyToId || null, parsed.clientId || null, expiresAt]
     );
   } catch (err: any) {
     // Race-safe idempotency: if duplicate client_id, return existing message
@@ -328,7 +336,7 @@ conversationsRouter.get('/:id', requireAuth, asyncHandler(async (req, res) => {
   const me = req.user!.userId;
   const convId = String(String(req.params.id));
   if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
-  const [rows] = await pool.query<any[]>(`SELECT id, type, title, created_by, created_at, updated_at FROM conversations WHERE id = ? LIMIT 1`, [convId]);
+  const [rows] = await pool.query<any[]>(`SELECT id, type, title, created_by, created_at, updated_at, disappearing_seconds FROM conversations WHERE id = ? LIMIT 1`, [convId]);
   if (!rows[0]) return res.status(404).json({ message: 'Conversation not found.' });
   const [members] = await pool.query<any[]>(
     `SELECT u.id, u.username, u.last_seen_at, p.display_name, p.avatar_url, p.status_message, p.bio
@@ -355,10 +363,128 @@ conversationsRouter.get('/:id/search', requireAuth, asyncHandler(async (req, res
   res.json({ messages: rows });
 }));
 
+async function getReactionsForMessage(messageId: string) {
+  const [rows] = await pool.query<any[]>(
+    `SELECT mr.emoji, mr.user_id, p.display_name
+     FROM message_reactions mr
+     JOIN user_profiles p ON p.user_id = mr.user_id
+     WHERE mr.message_id = ?
+     ORDER BY mr.created_at ASC`,
+    [messageId]
+  );
+  // aggregate
+  const map = new Map<string, { emoji: string; count: number; userIds: string[]; names: string[] }>();
+  for (const r of rows) {
+    const entry = map.get(r.emoji) || { emoji: r.emoji, count: 0, userIds: [] as string[], names: [] as string[] };
+    entry.count++;
+    entry.userIds.push(String(r.user_id));
+    entry.names.push(String(r.display_name));
+    map.set(r.emoji, entry);
+  }
+  return Array.from(map.values());
+}
+
+async function getPinForMessage(messageId: string) {
+  const [rows] = await pool.query<any[]>(`SELECT message_id, pinned_by, pinned_at FROM message_pins WHERE message_id = ? LIMIT 1`, [messageId]);
+  return rows[0] || null;
+}
+
+// Reactions (toggle / change)
+const reactionSchema = z.object({ emoji: z.string().min(1).max(16) });
+conversationsRouter.post('/:id/messages/:messageId/reactions', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  const messageId = String(req.params.messageId);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  const { emoji } = reactionSchema.parse(req.body);
+  const [rows] = await pool.query<any[]>(`SELECT id, conversation_id FROM messages WHERE id = ? AND conversation_id = ? LIMIT 1`, [messageId, convId]);
+  if (!rows[0]) return res.status(404).json({ message: 'Message not found.' });
+
+  const [existing] = await pool.query<any[]>(`SELECT id, emoji FROM message_reactions WHERE message_id = ? AND user_id = ? LIMIT 1`, [messageId, me]);
+  if (existing[0]) {
+    if (existing[0].emoji === emoji) {
+      await pool.execute(`DELETE FROM message_reactions WHERE id = ?`, [existing[0].id]);
+    } else {
+      await pool.execute(`UPDATE message_reactions SET emoji = ?, updated_at = NOW() WHERE id = ?`, [emoji, existing[0].id]);
+    }
+  } else {
+    await pool.execute(`INSERT INTO message_reactions (id, message_id, user_id, emoji) VALUES (?, ?, ?, ?)`, [newId(), messageId, me, emoji]);
+  }
+  const reactions = await getReactionsForMessage(messageId);
+  emitToConversation(convId, 'message:reaction', { conversationId: convId, messageId, reactions });
+  res.json({ ok: true, reactions });
+}));
+
+conversationsRouter.delete('/:id/messages/:messageId/reactions', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  const messageId = String(req.params.messageId);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  await pool.execute(`DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?`, [messageId, me]);
+  const reactions = await getReactionsForMessage(messageId);
+  emitToConversation(convId, 'message:reaction', { conversationId: convId, messageId, reactions });
+  res.json({ ok: true, reactions });
+}));
+
+// Disappearing messages setting
+const disappearingSchema = z.object({ seconds: z.number().int().nullable() });
+conversationsRouter.post('/:id/disappearing', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  const { seconds } = disappearingSchema.parse(req.body);
+  const allowed = [null, 86400, 604800, 2592000];
+  if (!allowed.includes(seconds as any)) return res.status(400).json({ message: 'Invalid expiration option.' });
+  await pool.execute(`UPDATE conversations SET disappearing_seconds = ? WHERE id = ?`, [seconds, convId]);
+  emitToConversation(convId, 'conversation:disappearing', { conversationId: convId, disappearingSeconds: seconds });
+  res.json({ ok: true, disappearingSeconds: seconds });
+}));
+
+// Pins
+conversationsRouter.get('/:id/pins', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  const [rows] = await pool.query<any[]>(
+    `SELECT mp.message_id, mp.pinned_by, mp.pinned_at, m.body, m.type, m.sender_id, p.display_name as sender_name
+     FROM message_pins mp
+     JOIN messages m ON m.id = mp.message_id
+     JOIN user_profiles p ON p.user_id = m.sender_id
+     WHERE mp.conversation_id = ? AND (m.expires_at IS NULL OR m.expires_at > NOW())
+     ORDER BY mp.pinned_at DESC`,
+    [convId]
+  );
+  res.json({ pins: rows });
+}));
+
+conversationsRouter.post('/:id/messages/:messageId/pin', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  const messageId = String(req.params.messageId);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  const [rows] = await pool.query<any[]>(`SELECT id FROM messages WHERE id = ? AND conversation_id = ? AND is_deleted = 0 LIMIT 1`, [messageId, convId]);
+  if (!rows[0]) return res.status(404).json({ message: 'Message not found.' });
+  await pool.execute(`INSERT IGNORE INTO message_pins (id, conversation_id, message_id, pinned_by) VALUES (?, ?, ?, ?)`, [newId(), convId, messageId, me]);
+  const [pins] = await pool.query<any[]>(`SELECT mp.message_id, mp.pinned_by, mp.pinned_at, m.body, m.type, m.sender_id, p.display_name as sender_name FROM message_pins mp JOIN messages m ON m.id=mp.message_id JOIN user_profiles p ON p.user_id=m.sender_id WHERE mp.conversation_id = ? ORDER BY mp.pinned_at DESC`, [convId]);
+  emitToConversation(convId, 'message:pinned', { conversationId: convId, pins });
+  res.json({ ok: true, pins });
+}));
+
+conversationsRouter.delete('/:id/messages/:messageId/pin', requireAuth, asyncHandler(async (req, res) => {
+  const me = req.user!.userId;
+  const convId = String(req.params.id);
+  const messageId = String(req.params.messageId);
+  if (!(await isConversationMember(convId, me))) return res.status(403).json({ message: 'Access denied.' });
+  await pool.execute(`DELETE FROM message_pins WHERE conversation_id = ? AND message_id = ?`, [convId, messageId]);
+  const [pins] = await pool.query<any[]>(`SELECT mp.message_id, mp.pinned_by, mp.pinned_at, m.body, m.type, m.sender_id, p.display_name as sender_name FROM message_pins mp JOIN messages m ON m.id=mp.message_id JOIN user_profiles p ON p.user_id=m.sender_id WHERE mp.conversation_id = ? ORDER BY mp.pinned_at DESC`, [convId]);
+  emitToConversation(convId, 'message:pinned', { conversationId: convId, pins });
+  res.json({ ok: true, pins });
+}));
+
 export async function getMessageById(messageId: string) {
   const [rows] = await pool.query<any[]>(
     `SELECT m.id, m.conversation_id, m.sender_id, m.type, m.body, m.reply_to_id,
-            m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id,
+            m.is_edited, m.is_deleted, m.created_at, m.updated_at, m.client_id, m.expires_at,
             p.display_name as sender_name, p.avatar_url as sender_avatar
      FROM messages m
      JOIN user_profiles p ON p.user_id = m.sender_id
@@ -378,5 +504,7 @@ export async function getMessageById(messageId: string) {
   } else {
     m.reply_to = null;
   }
+  try { m.reactions = await getReactionsForMessage(m.id); } catch { m.reactions = []; }
+  try { m.pin = await getPinForMessage(m.id); } catch { m.pin = null; }
   return m;
 }

@@ -22,10 +22,14 @@ function isValidCambodianPhone(phone: string) {
   return /^\+855\d{8,9}$/.test(phone);
 }
 
+function isGmailAddress(email: string) {
+  return /^[a-zA-Z0-9._%+-]+@gmail\.com$/i.test(email.trim());
+}
+
 const registerSchema = z.object({
   displayName: z.string().min(2).max(100),
   username: z.string().min(3).max(50).regex(/^[a-zA-Z0-9_\.]+$/, 'Username may contain letters, numbers, dots, and underscores'),
-  email: z.string().email(),
+  email: z.string().email().refine(isGmailAddress, 'Please use a valid Gmail address (example@gmail.com).'),
   phone: z.string()
     .transform(normalizeCambodianPhone)
     .refine(isValidCambodianPhone, 'Please enter a valid Cambodian phone number (8-9 digits after +855).'),
@@ -70,6 +74,11 @@ authRouter.post('/login', asyncHandler(async (req, res) => {
   const rawIdent = identifier.trim();
   const ident = rawIdent.toLowerCase();
   const phoneCandidate = normalizeCambodianPhone(rawIdent);
+
+  // If the user entered an email, require a real Gmail address.
+  if (rawIdent.includes('@') && !isGmailAddress(rawIdent)) {
+    return res.status(400).json({ message: 'Please use a valid Gmail address (example@gmail.com).' });
+  }
   const [rows] = await pool.query<any[]>(
     `SELECT u.id, u.password_hash FROM users u
      WHERE LOWER(u.email) = ? OR LOWER(u.username) = ? OR u.phone = ? OR u.phone = ?
@@ -95,7 +104,7 @@ authRouter.get('/me', requireAuth, asyncHandler(async (req, res) => {
   res.json({ user });
 }));
 
-const forgotSchema = z.object({ email: z.string().email() });
+const forgotSchema = z.object({ email: z.string().email().refine(isGmailAddress, 'Please use a valid Gmail address (example@gmail.com).') });
 authRouter.post('/forgot-password', asyncHandler(async (req, res) => {
   const { email } = forgotSchema.parse(req.body);
   const [rows] = await pool.query<any[]>(`SELECT id, email FROM users WHERE LOWER(email) = ? LIMIT 1`, [email.toLowerCase()]);

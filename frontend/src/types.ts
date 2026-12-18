@@ -11,6 +11,13 @@ export interface User {
   is_admin?: number;
 }
 
+export interface MessageReaction {
+  emoji: string;
+  count: number;
+  userIds: string[];
+  names: string[];
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -23,10 +30,13 @@ export interface Message {
   is_deleted: number;
   created_at: string;
   updated_at: string;
+  expires_at?: string | null;
   sender_name?: string;
   sender_avatar?: string | null;
   attachments?: Attachment[];
   reply_to?: { id: string; body: string | null; sender_id: string; is_deleted: number } | null;
+  reactions?: MessageReaction[];
+  pin?: { message_id: string; pinned_by: string; pinned_at: string } | null;
   // Local-only offline fields
   _pending?: boolean;
   _failed?: boolean;

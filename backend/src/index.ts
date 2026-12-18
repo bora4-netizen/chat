@@ -14,6 +14,7 @@ import { usersRouter } from './routes/users.js';
 import { friendsRouter } from './routes/friends.js';
 import { conversationsRouter } from './routes/conversations.js';
 import { miscRouter } from './routes/misc.js';
+import { p2pRouter } from './routes/p2p.js';
 import { errorHandler, notFound } from './middleware/error.js';
 import { initSocket } from './socket/index.js';
 
@@ -31,6 +32,21 @@ async function main() {
 
   await pingDb();
   console.log('[startup] Database connected');
+
+  // Server-side cleanup for disappearing/expired messages
+  const cleanupExpiredMessages = async () => {
+    try {
+      const [res]: any = await (await import('./config/db.js')).pool.execute(
+        `DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= NOW()`
+      );
+      if (res?.affectedRows) console.log(`[cleanup] Deleted ${res.affectedRows} expired messages`);
+    } catch (err: any) {
+      // ignore when column/table not ready
+      if (err?.code !== 'ER_BAD_FIELD_ERROR') console.error('[cleanup] expired messages failed', err?.message || err);
+    }
+  };
+  setInterval(cleanupExpiredMessages, 60 * 1000);
+  cleanupExpiredMessages().catch(() => {});
 
   const app = express();
   const server = http.createServer(app);
@@ -67,6 +83,7 @@ async function main() {
   app.use('/api/users', usersRouter);
   app.use('/api/friends', friendsRouter);
   app.use('/api/conversations', conversationsRouter);
+  app.use('/api/p2p', p2pRouter);
   app.use('/api', miscRouter);
 
   app.use(notFound);

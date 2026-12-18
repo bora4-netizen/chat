@@ -9,14 +9,18 @@ import { onNetworkChange } from '../lib/pwa';
 import { cacheConversations, getCachedConversations, cacheMessages, getCachedMessages, addToOutbox, getOutboxItems, upsertMessage, deleteMessageLocal, removeFromOutbox } from '../lib/offlineDb';
 import { syncOutbox, onSyncChange, retryFailedOutboxItem } from '../lib/offlineSync';
 import { LogoMark } from '../components/Logo';
+import { Html5Qrcode } from 'html5-qrcode';
+import { p2pManager } from '../lib/p2p/manager';
+import { NearbyPanel } from '../components/NearbyPanel';
+import type { P2PConnectionState } from '../lib/p2p/types';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
   Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play,
-  Wifi, WifiOff, Clock, AlertCircle, RefreshCw, MessageCircle, PhoneCall, UserCircle
+  Wifi, WifiOff, Clock, AlertCircle, RefreshCw, MessageCircle, PhoneCall, UserCircle, Radio
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
-type AppPage = 'messages' | 'contacts' | 'calls' | 'groups' | 'settings' | 'profile';
+type AppPage = 'messages' | 'contacts' | 'calls' | 'groups' | 'settings' | 'profile' | 'notifications';
 
 export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const navigate = useNavigate();
@@ -28,12 +32,25 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
     if (page === 'messages' || page === 'groups') setTab('chats');
     else if (page === 'contacts') setTab('friends');
     else if (page === 'settings' || page === 'profile') setTab('settings');
-    else if (page === 'calls') setTab('chats');
+    else if (page === 'calls' || page === 'notifications') setTab('chats');
   }, [page]);
+
+  useEffect(() => {
+    if (page === 'notifications') { loadNotifications(); }
+    if (page === 'calls') { loadCallsHistory(); }
+    if (page === 'contacts') { loadSuggestions(); loadFriends(); loadRequests(); }
+  }, [page]);
+
+  useEffect(() => {
+    return () => { void stopQrScanner(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [pinnedMessages, setPinnedMessages] = useState<any[]>([]);
+  const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
   const [text, setText] = useState('');
   const draftKey = (cid: string | null) => `bora_draft_${cid || 'none'}`;
   const [search, setSearch] = useState('');
@@ -55,6 +72,9 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const [notice, setNotice] = useState('');
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>('default');
   const [isOnlineState, setIsOnlineState] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [showNearby, setShowNearby] = useState(false);
+  const [p2pState, setP2pState] = useState<P2PConnectionState>('disconnected');
+  const [p2pPeerCount, setP2pPeerCount] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
@@ -62,6 +82,22 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [callsHistory, setCallsHistory] = useState<any[]>([]);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [contactTab, setContactTab] = useState<'discover' | 'requests' | 'friends'>('discover');
+  const [requestTab, setRequestTab] = useState<'received' | 'sent'>('received');
+  const [profilePreview, setProfilePreview] = useState<any | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrInput, setQrInput] = useState('');
+  const [qrScanning, setQrScanning] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState('');
+  const [scannerCameras, setScannerCameras] = useState<Array<{ id: string; label: string }>>([]);
+  const [scannerCameraId, setScannerCameraId] = useState('');
+  const qrScannerRef = useRef<Html5Qrcode | null>(null);
+  const qrScannerStartingRef = useRef(false);
+  const qrScanHandledRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -128,8 +164,199 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   }
 
   async function loadBlocked() {
-    const res = await api.get('/blocks');
-    setBlockedUsers(res.data.blocked || []);
+    try {
+      const res = await api.get('/blocks');
+      setBlockedUsers(res.data.blocked || []);
+    } catch { /* ignore */ }
+  }
+
+  async function loadNotifications() {
+    try {
+      const res = await api.get('/notifications');
+      setNotifications(res.data.notifications || []);
+    } catch { /* ignore */ }
+  }
+
+  async function markNotificationsRead() {
+    try {
+      await api.post('/notifications/read-all');
+      setNotifications(prev => prev.map((n: any) => ({ ...n, is_read: 1 })));
+    } catch { /* ignore */ }
+  }
+
+  async function loadCallsHistory() {
+    try {
+      const res = await api.get('/calls');
+      setCallsHistory(res.data.calls || []);
+    } catch { /* ignore */ }
+  }
+
+  async function loadSuggestions() {
+    try {
+      const res = await api.get('/friends/suggestions');
+      setSuggestions(res.data.users || []);
+    } catch { /* ignore */ }
+  }
+
+  async function openProfilePreviewById(userId: string) {
+    try {
+      const res = await api.get(`/users/${userId}/profile`);
+      setProfilePreview(res.data);
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'Could not load profile.');
+    }
+  }
+
+  async function openProfilePreviewByUsername(username: string) {
+    try {
+      const res = await api.get(`/users/lookup/${encodeURIComponent(username)}`);
+      setProfilePreview(res.data);
+      return true;
+    } catch (err: any) {
+      setNotice(err?.response?.data?.message || 'User not found.');
+      return false;
+    }
+  }
+
+  async function handleQrLookup(raw: string) {
+    const value = raw.trim();
+    if (!value) return;
+    // Accept formats: username, @username, URL ending with /u/:username, or chattera:user:<username>
+    let username = value;
+    const m1 = value.match(/chattera:user:([a-zA-Z0-9_.]+)/i);
+    const m2 = value.match(/\/u\/([a-zA-Z0-9_.]+)/i);
+    if (m1) username = m1[1];
+    else if (m2) username = m2[1];
+    else if (value.startsWith('@')) username = value.slice(1);
+    await openProfilePreviewByUsername(username);
+  }
+
+  function parseChatteraQr(raw: string): string | null {
+    const value = raw.trim();
+    if (!value) return null;
+    const m1 = value.match(/chattera:user:([a-zA-Z0-9_.]{3,50})/i);
+    if (m1) return m1[1].toLowerCase();
+    const m2 = value.match(/\/u\/([a-zA-Z0-9_.]{3,50})/i);
+    if (m2) return m2[1].toLowerCase();
+    if (value.startsWith('@')) {
+      const u = value.slice(1).trim();
+      return /^[a-zA-Z0-9_.]{3,50}$/.test(u) ? u.toLowerCase() : null;
+    }
+    // Plain username (manual/QR) - only accept safe username shape
+    if (/^[a-zA-Z0-9_.]{3,50}$/.test(value)) return value.toLowerCase();
+    return null;
+  }
+
+  async function stopQrScanner() {
+    qrScannerStartingRef.current = false;
+    const scanner = qrScannerRef.current;
+    qrScannerRef.current = null;
+    if (scanner) {
+      try {
+        const state = (scanner as any).getState?.();
+        // stop only if scanning/paused (2/3 in html5-qrcode), but safe to try
+        await scanner.stop();
+      } catch { /* ignore */ }
+      try { await scanner.clear(); } catch { /* ignore */ }
+    }
+    setQrScanning(false);
+  }
+
+  async function startQrScanner(cameraId?: string) {
+    if (qrScannerStartingRef.current) return;
+    setScannerError('');
+    qrScanHandledRef.current = false;
+
+    if (!window.isSecureContext) {
+      setScannerError('Camera access requires HTTPS (or localhost). Use manual username/QR code entry below.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setScannerError('Camera is not available in this browser. Use manual username/QR code entry below.');
+      return;
+    }
+
+    // stop any existing scanner before starting a new one
+    await stopQrScanner();
+    qrScannerStartingRef.current = true;
+    setQrScanning(true);
+
+    try {
+      const elementId = 'chattera-qr-reader';
+      const el = document.getElementById(elementId);
+      if (!el) throw new Error('Scanner view not ready.');
+      el.innerHTML = '';
+
+      const scanner = new Html5Qrcode(elementId, { verbose: false });
+      qrScannerRef.current = scanner;
+
+      const cameras = await Html5Qrcode.getCameras().catch(() => []);
+      const mapped = (cameras || []).map((c: any) => ({ id: c.id, label: c.label || `Camera ${c.id.slice(0, 6)}` }));
+      setScannerCameras(mapped);
+
+      let chosenId = cameraId || scannerCameraId;
+      if (!chosenId) {
+        const back = mapped.find(c => /back|rear|environment/i.test(c.label));
+        chosenId = back?.id || mapped[0]?.id || '';
+      }
+      setScannerCameraId(chosenId);
+
+      const cameraConfig = chosenId ? { deviceId: { exact: chosenId } } : { facingMode: 'environment' as const };
+
+      await scanner.start(
+        cameraConfig,
+        { fps: 10, qrbox: (vw: number, vh: number) => {
+            const size = Math.min(vw, vh, 320) * 0.72;
+            return { width: Math.max(180, Math.floor(size)), height: Math.max(180, Math.floor(size)) };
+          },
+          aspectRatio: 1.0,
+        },
+        async (decodedText: string) => {
+          if (qrScanHandledRef.current) return;
+          const username = parseChatteraQr(decodedText);
+          if (!username) {
+            setScannerError('That QR code is not a valid Chattera profile code. Try another code or use manual search.');
+            return;
+          }
+          qrScanHandledRef.current = true;
+          setQrInput(decodedText);
+          setScannerError('');
+          await stopQrScanner();
+          setScannerOpen(false);
+          await openProfilePreviewByUsername(username);
+        },
+        () => { /* ignore scan misses */ }
+      );
+    } catch (err: any) {
+      const name = err?.name || '';
+      const msg = String(err?.message || err || '');
+      if (name === 'NotAllowedError' || /permission/i.test(msg)) {
+        setScannerError('Camera permission was denied. Allow camera access in your browser settings, or use manual search.');
+      } else if (name === 'NotFoundError' || /no camera/i.test(msg)) {
+        setScannerError('No camera was found on this device. Use manual username/QR code entry.');
+      } else if (/secure|https/i.test(msg)) {
+        setScannerError('Camera access requires HTTPS (or localhost). Use manual username/QR code entry below.');
+      } else {
+        setScannerError('Could not start the camera scanner. You can still paste the QR code or enter a username.');
+      }
+      try { await stopQrScanner(); } catch {}
+    } finally {
+      qrScannerStartingRef.current = false;
+      setQrScanning(false);
+    }
+  }
+
+  async function openQrScanner() {
+    setScannerOpen(true);
+    setScannerError('');
+    // start after modal renders
+    setTimeout(() => { void startQrScanner(); }, 120);
+  }
+
+  async function closeQrScanner() {
+    await stopQrScanner();
+    setScannerOpen(false);
+    setScannerError('');
   }
 
   // --- Call functions ---
@@ -324,6 +551,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
         try {
           const res = await syncOutbox();
           await refreshPendingCount();
+          void p2pManager.syncPendingToServer();
           if (activeId) await loadMessagesForConversation(activeId);
           await loadConversations();
           if (res.synced > 0) setNotice(`Synced ${res.synced} pending message${res.synced === 1 ? '' : 's'}.`);
@@ -338,9 +566,22 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
     });
     const unsubSync = onSyncChange(() => { refreshPendingCount(); if (activeId) loadMessagesForConversation(activeId); });
     // Try syncing on mount (in case there were pending items from a previous session)
-    if (navigator.onLine) { syncOutbox().then(() => { refreshPendingCount(); if (activeId) loadMessagesForConversation(activeId); }).catch(() => {}); }
+    if (navigator.onLine) { syncOutbox().then(() => { refreshPendingCount(); if (activeId) loadMessagesForConversation(activeId); }).catch(() => {}); void p2pManager.syncPendingToServer(); }
     return () => { off(); unsubSync(); };
   }, [activeId]);
+
+  // Nearby P2P init
+  useEffect(() => {
+    if (!user?.id) return;
+    void p2pManager.init(user.id, user.display_name || user.username);
+    const unsub = p2pManager.subscribe(() => {
+      setP2pState(p2pManager.getStatus());
+      setP2pPeerCount(p2pManager.peers.size);
+    });
+    setP2pState(p2pManager.getStatus());
+    setP2pPeerCount(p2pManager.peers.size);
+    return unsub;
+  }, [user?.id, user?.display_name, user?.username]);
 
   async function loadMessagesForConversation(conversationId: string) {
     setLoadingMessages(true);
@@ -530,12 +771,27 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
     };
     const onConvUpdated = () => { loadConversations(); loadRequests(); loadFriends(); };
 
+    const onReaction = ({ conversationId, messageId, reactions }: any) => {
+      if (conversationId !== activeId) return;
+      setMessages(prev => prev.map(m => m.id === messageId ? { ...m, reactions } : m));
+    };
+    const onPinned = ({ conversationId, pins }: any) => {
+      if (conversationId !== activeId) return;
+      setPinnedMessages(pins || []);
+    };
+    const onDisappearing = ({ conversationId, disappearingSeconds }: any) => {
+      if (conversationId === activeId) loadConversations().catch(() => {});
+    };
+
     socket.on('message:new', onNew);
     socket.on('message:updated', onUpdated);
     socket.on('messages:read', onRead);
     socket.on('typing:update', onTyping);
     socket.on('presence:update', onPresence);
     socket.on('conversation:updated', onConvUpdated);
+    socket.on('message:reaction', onReaction);
+    socket.on('message:pinned', onPinned);
+    socket.on('conversation:disappearing', onDisappearing);
 
     // Call events
     const onCallIncomingHandler = (payload: any) => {
@@ -632,6 +888,9 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
       socket.off('typing:update', onTyping);
       socket.off('presence:update', onPresence);
       socket.off('conversation:updated', onConvUpdated);
+      socket.off('message:reaction', onReaction);
+      socket.off('message:pinned', onPinned);
+      socket.off('conversation:disappearing', onDisappearing);
       socket.off('call:incoming', onCallIncomingHandler);
       socket.off('call:ringing', onCallRingingHandler);
       socket.off('call:accepted', onCallAcceptedHandler);
@@ -949,41 +1208,44 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
       const res = await api.post('/friends/requests', { userId });
       if (res.data?.accepted) {
         setNotice('Friend request accepted. You can start chatting now.');
-        await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
+        await Promise.all([loadRequests(), loadFriends(), loadConversations(), loadSuggestions()]);
+        if (profilePreview?.user?.id === userId) await openProfilePreviewById(userId);
         if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
       } else {
         setNotice('Friend request sent.');
-        await loadRequests();
+        await Promise.all([loadRequests(), loadSuggestions()]);
+        if (profilePreview?.user?.id === userId) await openProfilePreviewById(userId);
       }
     } catch (err: any) {
       const msg = err?.response?.data?.message || 'Could not send request.';
       setNotice(msg);
-      // Refresh state so buttons reflect reality (e.g. already friends / already sent)
       loadRequests().catch(() => {});
       loadFriends().catch(() => {});
+      loadSuggestions().catch(() => {});
     }
   }
   async function acceptRequest(id: string) {
     if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
     try {
       const res = await api.post(`/friends/requests/${id}/accept`);
-      await Promise.all([loadRequests(), loadFriends(), loadConversations()]);
+      await Promise.all([loadRequests(), loadFriends(), loadConversations(), loadSuggestions()]);
+      if (profilePreview?.requestId === id) await openProfilePreviewById(profilePreview.user.id);
       if (res.data.conversationId) { setActiveId(res.data.conversationId); setTab('chats'); setMobileShowList(false); }
     } catch (err: any) { setNotice(err?.response?.data?.message || 'Could not accept request.'); }
   }
   async function rejectRequest(id: string) {
     if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
-    try { await api.post(`/friends/requests/${id}/reject`); loadRequests(); }
+    try { await api.post(`/friends/requests/${id}/reject`); await Promise.all([loadRequests(), loadSuggestions()]); setNotice('Request declined.'); if (profilePreview?.requestId === id) await openProfilePreviewById(profilePreview.user.id); }
     catch (err: any) { setNotice(err?.response?.data?.message || 'Could not reject request.'); }
   }
   async function cancelRequest(id: string) {
     if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
-    try { await api.post(`/friends/requests/${id}/cancel`); await loadRequests(); setNotice('Friend request cancelled.'); }
+    try { await api.post(`/friends/requests/${id}/cancel`); await Promise.all([loadRequests(), loadSuggestions()]); setNotice('Friend request cancelled.'); if (profilePreview?.requestId === id) await openProfilePreviewById(profilePreview.user.id); }
     catch (err: any) { setNotice(err?.response?.data?.message || 'Could not cancel request.'); }
   }
   async function removeFriend(userId: string) {
     if (!navigator.onLine) { setNotice('This action requires an internet connection.'); return; }
-    try { await api.delete(`/friends/${userId}`); loadFriends(); loadConversations(); }
+    try { await api.delete(`/friends/${userId}`); await Promise.all([loadFriends(), loadConversations(), loadSuggestions()]); setNotice('Friend removed.'); if (profilePreview?.user?.id === userId) await openProfilePreviewById(userId); }
     catch (err: any) { setNotice(err?.response?.data?.message || 'Could not remove friend.'); }
   }
   async function blockUser(userId: string) {
@@ -1089,8 +1351,9 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const navItems = [
     { id: 'messages' as const, label: 'Messages', icon: MessageCircle, path: '/messages' },
     { id: 'contacts' as const, label: 'Contacts', icon: Users, path: '/contacts' },
-    { id: 'calls' as const, label: 'Calls', icon: PhoneCall, path: '/calls' },
     { id: 'groups' as const, label: 'Groups', icon: Users, path: '/groups' },
+    { id: 'calls' as const, label: 'Calls', icon: PhoneCall, path: '/calls' },
+    { id: 'notifications' as const, label: 'Alerts', icon: Bell, path: '/notifications' },
     { id: 'settings' as const, label: 'Settings', icon: Settings, path: '/settings' },
   ];
 
@@ -1098,10 +1361,11 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const showMobileBottomNav = !(isMessagesView && !mobileShowList);
 
   return (
-    <div className="h-[100dvh] bg-slate-100 p-0 dark:bg-[#0F172A] sm:p-3">
-      <div className="mx-auto flex h-full max-w-[1680px] overflow-hidden border-slate-200/80 bg-white shadow-soft dark:border-slate-800/80 dark:bg-[#111C33] sm:rounded-3xl sm:border">
+    <div className="h-[100dvh] bg-[var(--bg)] p-0 dark:bg-[#0B1020] sm:p-3">
+      {showNearby && <NearbyPanel onClose={() => setShowNearby(false)} />}
+      <div className="mx-auto flex h-full max-w-[1680px] overflow-hidden border-slate-200/80 bg-white shadow-soft dark:border-slate-800/80 dark:bg-[#151C2E] sm:rounded-3xl sm:border">
         {/* Desktop navigation rail */}
-        <aside className="hidden w-[88px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#111C33] lg:flex">
+        <aside className="hidden w-[88px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#151C2E] lg:flex">
           <div className="flex h-[76px] items-center justify-center border-b border-slate-200 dark:border-slate-800/80">
             <LogoMark className="h-11 w-11" />
           </div>
@@ -1113,7 +1377,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                 <button
                   key={item.id}
                   onClick={() => navigate(item.path)}
-                  className={`flex min-h-[68px] flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white shadow-sm' : 'text-slate-500 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#16233D] dark:hover:text-white'}`}
+                  className={`flex min-h-[68px] flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white shadow-sm' : 'text-slate-500 hover:bg-white hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#1B2438] dark:hover:text-white'}`}
                   title={item.label}
                 >
                   <Icon size={20} />
@@ -1123,11 +1387,11 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
             })}
           </nav>
           <div className="border-t border-slate-200 p-3 dark:border-slate-800/80">
-            <button onClick={() => navigate('/profile')} className={`mb-2 flex min-h-[56px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${page === 'profile' ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-white dark:text-slate-400 dark:hover:bg-[#16233D] dark:hover:text-white'}`} title="Profile">
+            <button onClick={() => navigate('/profile')} className={`mb-2 flex min-h-[56px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium transition ${page === 'profile' ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-white dark:text-slate-400 dark:hover:bg-[#1B2438] dark:hover:text-white'}`} title="Profile">
               <UserCircle size={20} />
               <span>Profile</span>
             </button>
-            <button onClick={logout} className="flex min-h-[44px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-red-600 dark:text-slate-400 dark:hover:bg-[#16233D]" title="Log out">
+            <button onClick={logout} className="flex min-h-[44px] w-full flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-red-600 dark:text-slate-400 dark:hover:bg-[#1B2438]" title="Log out">
               <LogOut size={18} />
               <span>Logout</span>
             </button>
@@ -1135,7 +1399,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
         </aside>
 
         {/* Left column */}
-        <aside className={`${(!isMessagesView || mobileShowList) ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#111C33] md:flex ${isMessagesView ? 'md:w-[340px] lg:w-[360px]' : 'md:flex-1'} ${showMobileBottomNav ? 'pb-20 lg:pb-0' : ''}`}>
+        <aside className={`${(!isMessagesView || mobileShowList) ? 'flex' : 'hidden'} w-full flex-col border-r border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#151C2E] md:flex ${isMessagesView ? 'md:w-[340px] lg:w-[360px]' : 'md:flex-1'} ${showMobileBottomNav ? 'pb-20 lg:pb-0' : ''}`}>
           <div className="border-b border-slate-200 p-3 sm:p-4 dark:border-slate-800">
             <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
               <div className="flex min-w-0 items-center gap-3">
@@ -1148,6 +1412,20 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                       {isOnlineState ? <Wifi size={10} /> : <WifiOff size={10} />}
                       {isOnlineState ? 'Online' : 'Offline'}
                     </span>
+                    <button
+                      onClick={() => setShowNearby(true)}
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        p2pState === 'connected'
+                          ? 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300'
+                          : p2pState === 'connecting'
+                          ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-300'
+                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                      title="Nearby P2P messaging (works without internet when paired)"
+                    >
+                      <Radio size={10} />
+                      {p2pState === 'connected' ? `Nearby connected${p2pPeerCount ? ` (${p2pPeerCount})` : ''}` : p2pState === 'connecting' ? 'Connecting' : 'Nearby disconnected'}
+                    </button>
                     {pendingCount > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" title="Messages waiting to sync">
                         <Clock size={10} /> {pendingCount} queued
@@ -1180,10 +1458,10 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
             <div className="mt-4 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {page === 'groups' ? 'Groups' : page === 'contacts' ? 'Contacts' : page === 'settings' || page === 'profile' ? 'Account' : page === 'calls' ? 'Calls' : 'Messages'}
+                  {page === 'groups' ? 'Groups' : page === 'contacts' ? 'Contacts' : page === 'settings' || page === 'profile' ? 'Account' : page === 'calls' ? 'Calls' : page === 'notifications' ? 'Notifications' : 'Messages'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {page === 'groups' ? 'Your group conversations' : page === 'contacts' ? 'Friends and requests' : page === 'settings' || page === 'profile' ? 'Profile and preferences' : page === 'calls' ? 'Voice and video' : 'Recent conversations'}
+                  {page === 'groups' ? 'Your group conversations' : page === 'contacts' ? 'Friends and requests' : page === 'settings' || page === 'profile' ? 'Profile and preferences' : page === 'calls' ? 'Call history' : page === 'notifications' ? 'Updates and alerts' : 'Recent conversations'}
                 </p>
               </div>
               {isMessagesView && (
@@ -1197,25 +1475,109 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
           {page === 'calls' && (
             <div className="flex-1 overflow-y-auto p-4 sm:p-6">
               <div className="mx-auto max-w-3xl">
-                <div className="mb-4">
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">Calls</h2>
-                  <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Voice and video calls with your contacts.</p>
-                </div>
-                <div className="card p-6 sm:p-8">
-                  <div className="flex flex-col items-center justify-center py-6 text-center">
-                    <div className="rounded-2xl bg-gradient-to-br from-bora-600 to-violet-500 p-4 text-white shadow-soft">
-                      <PhoneCall size={28} />
-                    </div>
-                    <h3 className="mt-4 text-lg font-semibold text-slate-900 dark:text-white">No call history yet</h3>
-                    <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Start a voice or video call from any direct conversation. Your recent calls will be easier to access from here in a future update.</p>
-                    <button className="btn-primary mt-5" onClick={() => navigate('/messages')}><MessageCircle size={16}/> Open messages</button>
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">Calls</h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Your recent voice and video calls.</p>
                   </div>
+                  <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={loadCallsHistory}>Refresh</button>
                 </div>
+                {callsHistory.length === 0 ? (
+                  <div className="card p-6 sm:p-8">
+                    <div className="flex flex-col items-center justify-center py-6 text-center">
+                      <div className="rounded-2xl bg-gradient-to-br from-bora-600 to-violet-500 p-4 text-white shadow-glow">
+                        <PhoneCall size={28} />
+                      </div>
+                      <h3 className="mt-4 text-lg font-semibold text-slate-900 dark:text-white">No call history yet</h3>
+                      <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Start a voice or video call from any direct conversation. Your recent calls will appear here.</p>
+                      <button className="btn-primary mt-5" onClick={() => navigate('/messages')}><MessageCircle size={16}/> Open messages</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="card overflow-hidden">
+                    <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                      {callsHistory.map((c: any) => {
+                        const mine = c.caller_id === user?.id;
+                        const otherName = mine ? c.callee_name : c.caller_name;
+                        const otherAvatar = mine ? c.callee_avatar : c.caller_avatar;
+                        const missed = c.status === 'missed' || c.status === 'rejected';
+                        return (
+                          <div key={c.id} className="flex items-center gap-3 px-4 py-3">
+                            <Avatar src={getAssetUrl(otherAvatar)} name={otherName || 'User'} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{otherName || 'Unknown'}</span>
+                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${missed ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'}`}>{c.status}</span>
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                                <span>{mine ? 'Outgoing' : 'Incoming'} {c.type} call</span>
+                                <span>·</span>
+                                <span>{new Date(c.started_at).toLocaleString()}</span>
+                                {c.duration_seconds ? <><span>·</span><span>{Math.floor(c.duration_seconds/60)}:{String(c.duration_seconds%60).padStart(2,'0')}</span></> : null}
+                              </div>
+                            </div>
+                            <div className={`rounded-xl p-2 ${c.type === 'video' ? 'bg-violet-50 text-violet-600 dark:bg-violet-950/30 dark:text-violet-300' : 'bg-bora-50 text-bora-600 dark:bg-bora-950/30 dark:text-bora-300'}`}>
+                              {c.type === 'video' ? <Video size={16} /> : <Phone size={16} />}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {tab === 'chats' && page !== 'calls' && (
+          {page === 'notifications' && (
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <div className="mx-auto max-w-3xl">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-white">Notifications</h2>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Friend requests, messages, and call updates.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={loadNotifications}>Refresh</button>
+                    <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={markNotificationsRead}>Mark all read</button>
+                  </div>
+                </div>
+                {notifications.length === 0 ? (
+                  <div className="card p-6 sm:p-8">
+                    <div className="flex flex-col items-center justify-center py-6 text-center">
+                      <div className="rounded-2xl bg-gradient-to-br from-bora-600 to-violet-500 p-4 text-white shadow-glow">
+                        <Bell size={28} />
+                      </div>
+                      <h3 className="mt-4 text-lg font-semibold text-slate-900 dark:text-white">You're all caught up</h3>
+                      <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">New notifications will appear here when there's activity on your account.</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="card overflow-hidden">
+                    <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                      {notifications.map((n: any) => (
+                        <div key={n.id} className={`flex items-start gap-3 px-4 py-3 ${n.is_read ? '' : 'bg-bora-50/60 dark:bg-bora-950/10'}`}>
+                          <div className={`mt-0.5 rounded-xl p-2 ${n.is_read ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300' : 'bg-bora-100 text-bora-700 dark:bg-bora-950/40 dark:text-bora-300'}`}>
+                            <Bell size={16} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{n.title || n.type}</span>
+                              {!n.is_read && <span className="h-2 w-2 rounded-full bg-bora-600" />}
+                            </div>
+                            {n.body && <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">{n.body}</p>}
+                            <div className="mt-1 text-xs text-slate-400">{n.created_at ? new Date(n.created_at).toLocaleString() : ''}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'chats' && page !== 'calls' && page !== 'notifications' && (
             <>
               <div className="p-3 space-y-2">
                 <div className="relative">
@@ -1271,95 +1633,179 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
 
           {tab === 'friends' && (
             <div className="flex-1 overflow-y-auto p-3">
-              <div className="mb-3">
-                <div className="flex gap-2">
-                  <input className="input !py-2.5" placeholder="Search by username, email, phone..." value={userSearch} onChange={e => setUserSearch(e.target.value)} onKeyDown={e => e.key==='Enter' && searchUsers()} />
-                  <button className="btn-primary !px-3" onClick={searchUsers} title="Search"><Search size={16}/></button>
-                </div>
+              <div className="mb-3 flex items-center gap-2 rounded-2xl bg-slate-100 p-1 dark:bg-[#1B2438]">
+                {([
+                  { id: 'discover', label: 'Add Friends' },
+                  { id: 'requests', label: `Requests${incoming.length ? ` (${incoming.length})` : ''}` },
+                  { id: 'friends', label: 'Friends' },
+                ] as const).map(t => (
+                  <button key={t.id} onClick={() => { setContactTab(t.id); if (t.id==='discover') loadSuggestions(); }} className={`flex-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${contactTab===t.id ? 'bg-white text-slate-900 shadow-sm dark:bg-[#24304A] dark:text-white' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'}`}>{t.label}</button>
+                ))}
               </div>
-              {searchResults.length > 0 && (
-                <div className="mb-4">
-                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Search results</div>
-                  {searchResults.map(u => {
-                    const isFriend = friends.some(f => f.id === u.id);
-                    const outReq = outgoing.find(r => r.user_id === u.id);
-                    const inReq = incoming.find(r => r.user_id === u.id);
-                    return (
-                      <div key={u.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                        <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => { if (isFriend) startDirect(u.id); }} title={isFriend ? 'Open chat' : undefined}>
-                          <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold">{u.display_name}</div>
-                            <div className="truncate text-xs text-slate-500">@{u.username}</div>
-                          </div>
-                        </button>
-                        {isFriend ? (
-                          <button className="rounded-lg bg-bora-50 px-3 py-2 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(u.id)}>Message</button>
-                        ) : outReq ? (
-                          <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(outReq.id)}>Cancel</button>
-                        ) : inReq ? (
-                          <button className="rounded-lg bg-bora-600 px-3 py-2 text-xs font-medium text-white hover:bg-bora-700" onClick={() => acceptRequest(inReq.id)}>Accept</button>
-                        ) : (
-                          <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add</button>
-                        )}
+
+              {contactTab === 'discover' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-slate-200/80 bg-gradient-to-br from-bora-50 to-violet-50 p-4 dark:border-slate-800/80 dark:from-bora-950/20 dark:to-violet-950/10">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-white">Find people on Chattera</div>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Search by name, username, Gmail, or phone. Or use a QR code.</p>
                       </div>
-                    );
-                  })}
+                      <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={() => setQrOpen(true)}>My QR</button>
+                    </div>
+                    <div className="mt-3 flex gap-2">
+                      <div className="relative flex-1">
+                        <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input className="input !py-2.5 !pl-9" placeholder="Search by name, username, Gmail, or phone..." value={userSearch} onChange={e => setUserSearch(e.target.value)} onKeyDown={e => e.key==='Enter' && searchUsers()} />
+                      </div>
+                      <button className="btn-primary !px-3" onClick={searchUsers} title="Search"><Search size={16}/></button>
+                    </div>
+                    <div className="mt-2 flex gap-2">
+                      <input className="input !py-2" placeholder="Paste QR code or username..." value={qrInput} onChange={e => setQrInput(e.target.value)} onKeyDown={e => e.key==='Enter' && handleQrLookup(qrInput)} />
+                      <button className="btn-secondary !px-3 !py-2 text-xs" onClick={() => handleQrLookup(qrInput)}>Find</button>
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={openQrScanner} disabled={qrScanning}>{qrScanning ? 'Starting camera...' : 'Scan QR'}</button>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Uses camera when supported (manual fallback available).</span>
+                    </div>
+                  </div>
+
+                  {searchResults.length > 0 && (
+                    <div>
+                      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Search results</div>
+                      <div className="space-y-2">
+                        {searchResults.map(u => {
+                          const isFriend = friends.some(f => f.id === u.id);
+                          const outReq = outgoing.find(r => r.user_id === u.id);
+                          const inReq = incoming.find(r => r.user_id === u.id);
+                          return (
+                            <div key={u.id} className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 dark:border-slate-700/70 dark:bg-[#1B2438]">
+                              <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openProfilePreviewById(u.id)}>
+                                <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{u.display_name}</div>
+                                  <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                                </div>
+                              </button>
+                              {isFriend ? (
+                                <span className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">Friends</span>
+                              ) : outReq ? (
+                                <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(outReq.id)}>Request Sent</button>
+                              ) : inReq ? (
+                                <button className="rounded-lg bg-bora-600 px-3 py-2 text-xs font-medium text-white hover:bg-bora-700" onClick={() => acceptRequest(inReq.id)}>Accept</button>
+                              ) : (
+                                <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add Friend</button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Suggested people</div>
+                      <button className="text-xs font-medium text-bora-600 hover:text-bora-700 dark:text-bora-300" onClick={loadSuggestions}>Refresh</button>
+                    </div>
+                    {suggestions.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-300 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">No suggestions right now. Try searching by username or Gmail.</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {suggestions.map((u: any) => (
+                          <div key={u.id} className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 dark:border-slate-700/70 dark:bg-[#1B2438]">
+                            <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openProfilePreviewById(u.id)}>
+                              <Avatar src={getAssetUrl(u.avatar_url)} name={u.display_name} />
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{u.display_name}</div>
+                                <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                              </div>
+                            </button>
+                            <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => sendFriendRequest(u.id)}>Add</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Your friends</div>
-              {friends.length === 0 && <div className="p-4 text-sm text-slate-500">No friends yet. Search to add someone.</div>}
-              {friends.map(f => (
-                <div key={f.id} className="mb-2 flex items-center gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                  <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => startDirect(f.id)} title="Open chat">
-                    <div className="relative">
-                      <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
-                      {onlineIds.has(f.id) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" /> : <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-slate-400 dark:border-slate-900" />}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-semibold">{f.display_name}</div>
-                      <div className="truncate text-xs text-slate-500">@{f.username}</div>
-                    </div>
-                  </button>
-                  <button className="rounded-lg bg-bora-50 px-2.5 py-1.5 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(f.id)}>Message</button>
-                  <button className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove friend" onClick={() => removeFriend(f.id)}><X size={14}/></button>
-                </div>
-              ))}
-            </div>
-          )}
 
-          {(tab === 'requests' || page === 'contacts') && (
-            <div className="flex-1 overflow-y-auto p-3">
-              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Incoming requests</div>
-              {incoming.length === 0 && <div className="mb-4 p-3 text-sm text-slate-500">No incoming requests.</div>}
-              {incoming.map(r => (
-                <div key={r.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                  <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold">{r.display_name}</div>
-                    <div className="truncate text-xs text-slate-500">@{r.username}</div>
+              {contactTab === 'requests' && (
+                <div>
+                  <div className="mb-3 flex items-center gap-2">
+                    <button onClick={() => setRequestTab('received')} className={`rounded-lg px-3 py-2 text-xs font-semibold ${requestTab==='received' ? 'bg-bora-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-[#1B2438] dark:text-slate-300'}`}>Received ({incoming.length})</button>
+                    <button onClick={() => setRequestTab('sent')} className={`rounded-lg px-3 py-2 text-xs font-semibold ${requestTab==='sent' ? 'bg-bora-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-[#1B2438] dark:text-slate-300'}`}>Sent ({outgoing.length})</button>
                   </div>
-                  <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-bora-600 p-2 text-white hover:bg-bora-700" onClick={() => acceptRequest(r.id)} title="Accept" aria-label="Accept request"><Check size={16}/></button>
-                  <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300" onClick={() => rejectRequest(r.id)} title="Reject" aria-label="Reject request"><X size={16}/></button>
+                  {requestTab === 'received' ? (
+                    <div className="space-y-2">
+                      {incoming.length === 0 && <div className="p-4 text-sm text-slate-500">No incoming requests.</div>}
+                      {incoming.map(r => (
+                        <div key={r.id} className="flex items-center gap-3 rounded-2xl border border-slate-200/80 p-3 dark:border-slate-700/70">
+                          <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openProfilePreviewById(r.user_id)}>
+                            <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-semibold">{r.display_name}</div>
+                              <div className="truncate text-xs text-slate-500">@{r.username}</div>
+                            </div>
+                          </button>
+                          <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-bora-600 p-2 text-white hover:bg-bora-700" onClick={() => acceptRequest(r.id)} title="Accept"><Check size={16}/></button>
+                          <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-slate-100 p-2 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300" onClick={() => rejectRequest(r.id)} title="Decline"><X size={16}/></button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {outgoing.length === 0 && <div className="p-4 text-sm text-slate-500">No sent requests.</div>}
+                      {outgoing.map(r => (
+                        <div key={r.id} className="flex items-center gap-3 rounded-2xl border border-slate-200/80 p-3 dark:border-slate-700/70">
+                          <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openProfilePreviewById(r.user_id)}>
+                            <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-semibold">{r.display_name}</div>
+                              <div className="truncate text-xs text-slate-500">Pending · @{r.username}</div>
+                            </div>
+                          </button>
+                          <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(r.id)}>Cancel</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-              <div className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-slate-400">Outgoing requests</div>
-              {outgoing.length === 0 && <div className="p-3 text-sm text-slate-500">No outgoing requests.</div>}
-              {outgoing.map(r => (
-                <div key={r.id} className="mb-2 flex items-center gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
-                  <Avatar src={getAssetUrl(r.avatar_url)} name={r.display_name} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold">{r.display_name}</div>
-                    <div className="truncate text-xs text-slate-500">Pending</div>
-                  </div>
-                  <button className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" onClick={() => cancelRequest(r.id)}>Cancel</button>
+              )}
+
+              {contactTab === 'friends' && (
+                <div className="space-y-2">
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Your friends</div>
+                  {friends.length === 0 && <div className="p-4 text-sm text-slate-500">No friends yet. Use Add Friends to get started.</div>}
+                  {friends.map(f => (
+                    <div key={f.id} className="flex items-center gap-3 rounded-2xl p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                      <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openProfilePreviewById(f.id)} title="View profile">
+                        <div className="relative">
+                          <Avatar src={getAssetUrl(f.avatar_url)} name={f.display_name} />
+                          {onlineIds.has(f.id) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-green-500 dark:border-slate-900" /> : <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-slate-400 dark:border-slate-900" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-semibold">{f.display_name}</div>
+                          <div className="truncate text-xs text-slate-500">@{f.username}</div>
+                        </div>
+                      </button>
+                      <button className="rounded-lg bg-bora-50 px-2.5 py-1.5 text-xs font-medium text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300" onClick={() => startDirect(f.id)}>Message</button>
+                      <button className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Remove friend" onClick={() => removeFriend(f.id)}><X size={14}/></button>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           )}
 
           {tab === 'settings' && (
             <div className="flex-1 overflow-y-auto p-4">
+              {(!user?.avatar_url || !user?.bio) && (
+                <div className="mb-4 rounded-2xl border border-bora-200 bg-gradient-to-r from-bora-50 to-violet-50 p-4 text-left dark:border-bora-900/40 dark:from-bora-950/20 dark:to-violet-950/10">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">Complete your profile</div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Add a photo and a short bio so people can recognize you. You can skip this and do it anytime.</p>
+                </div>
+              )}
               <div className="flex flex-col items-center text-center">
                 <div className="relative">
                   <Avatar src={getAssetUrl(user?.avatar_url)} name={user?.display_name || 'U'} size="lg" />
@@ -1422,14 +1868,33 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
         <main className={`${(!isMessagesView || mobileShowList) ? 'hidden md:flex' : 'flex'} min-w-0 flex-1 flex-col ${!isMessagesView ? 'md:hidden' : ''}`}>
           {!active ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <div className="rounded-3xl bg-bora-50 p-6 dark:bg-bora-950/30">
-                <LogoMark className="h-16 w-16" />
+              <div className="relative">
+                <div className="absolute inset-0 rounded-full bg-bora-500/10 blur-2xl" />
+                <div className="relative rounded-3xl bg-gradient-to-br from-bora-50 to-violet-50 p-6 ring-1 ring-bora-100 dark:from-bora-950/30 dark:to-violet-950/20 dark:ring-bora-900/40">
+                  <LogoMark className="h-16 w-16" />
+                </div>
               </div>
-              <h2 className="mt-6 text-2xl font-bold text-slate-900 dark:text-white">Welcome to Chattera</h2>
-              <p className="mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">Select a conversation to start chatting. You can also install Chattera for a faster app-like experience and keep using saved chats offline.</p>
+              <p className="mt-8 text-xs font-semibold uppercase tracking-[0.18em] text-bora-600 dark:text-bora-300">Your workspace</p>
+              <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">Welcome to Chattera</h2>
+              <p className="mt-3 max-w-md text-sm leading-6 text-slate-500 dark:text-slate-400">Pick a conversation to start chatting, or find a friend to begin something new. Your messages stay synced and ready across devices.</p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <button className="btn-primary" onClick={() => { setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
+                <button className="btn-primary" onClick={() => { navigate('/contacts'); setTab('friends'); setMobileShowList(true); }}><UserPlus size={16}/> Find friends</button>
+                <button className="btn-secondary" onClick={() => { setShowGroup(true); loadFriends(); setMobileShowList(true); }}><Users size={16}/> Create group</button>
                 {installPrompt && !isInstalled && <button className="btn-secondary" onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}>Install app</button>}
+              </div>
+              <div className="mt-8 grid w-full max-w-lg grid-cols-3 gap-3 text-left">
+                <div className="rounded-2xl border border-slate-200/80 bg-white/70 p-3 dark:border-slate-800/80 dark:bg-[#1B2438]/60">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">Realtime</div>
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Instant messages & typing</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200/80 bg-white/70 p-3 dark:border-slate-800/80 dark:bg-[#1B2438]/60">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">Secure</div>
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Private account access</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200/80 bg-white/70 p-3 dark:border-slate-800/80 dark:bg-[#1B2438]/60">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">Anywhere</div>
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Desktop & mobile ready</div>
+                </div>
               </div>
             </div>
           ) : (
@@ -1475,7 +1940,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                       {!mine && <div className="mr-2 mt-auto shrink-0"><Avatar src={getAssetUrl(m.sender_avatar)} name={m.sender_name || 'U'} size="sm" /></div>}
                       <div className={`group max-w-[88%] sm:max-w-[78%] ${mine ? 'items-end' : 'items-start'}`}>
                         {active.type === 'group' && !mine && <div className="mb-1 px-1 text-[11px] font-medium text-slate-500">{m.sender_name}</div>}
-                        <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-[#16233D] dark:text-slate-100 rounded-bl-md border border-slate-200/80 dark:border-slate-700/70'}`}>
+                        <div className={`relative rounded-2xl px-4 py-2.5 shadow-sm ${mine ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white rounded-br-md' : 'bg-white text-slate-800 dark:bg-[#1B2438] dark:text-slate-100 rounded-bl-md border border-slate-200/80 dark:border-slate-700/70'}`}>
                           {m.reply_to && (
                             <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-white/60 bg-white/10 text-white/90' : 'border-bora-400 bg-slate-50 text-slate-500 dark:bg-slate-900/50 dark:text-slate-400'}`}>
                               {m.reply_to.is_deleted ? 'Deleted message' : (m.reply_to.body || 'Attachment')}
@@ -1711,7 +2176,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
 
       {/* Mobile bottom navigation */}
       {showMobileBottomNav && (
-        <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 backdrop-blur dark:border-slate-800/80 dark:bg-[#111C33]/95 lg:hidden">
+        <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 backdrop-blur dark:border-slate-800/80 dark:bg-[#151C2E]/95 lg:hidden">
           <div className="mx-auto grid max-w-xl grid-cols-6 gap-1">
             {navItems.map(item => {
               const activeNav = page === item.id || (item.id === 'settings' && page === 'profile');
@@ -1720,7 +2185,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                 <button
                   key={item.id}
                   onClick={() => { navigate(item.path); setMobileShowList(true); }}
-                  className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#16233D]'}`}
+                  className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10px] font-medium transition ${activeNav ? 'bg-gradient-to-br from-bora-600 to-violet-500 text-white' : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#1B2438]'}`}
                 >
                   <Icon size={18} />
                   <span>{item.label}</span>
@@ -1858,6 +2323,133 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {scannerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 backdrop-blur-sm sm:p-4" onClick={() => { void closeQrScanner(); }}>
+          <div className="card w-full max-w-lg overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 p-4 dark:border-slate-800/80">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Scan QR code</h3>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Point your camera at a Chattera friend QR code.</p>
+              </div>
+              <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => { void closeQrScanner(); }} aria-label="Close scanner"><X size={18}/></button>
+            </div>
+            <div className="p-4">
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 dark:border-slate-700">
+                <div id="chattera-qr-reader" className="min-h-[280px] w-full [&_video]:!w-full [&_video]:!h-auto" />
+              </div>
+
+              {scannerError && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  {scannerError}
+                </div>
+              )}
+
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+                {scannerCameras.length > 1 && (
+                  <select
+                    className="input !min-h-[42px] !py-2"
+                    value={scannerCameraId}
+                    onChange={e => { const id = e.target.value; setScannerCameraId(id); void startQrScanner(id); }}
+                  >
+                    {scannerCameras.map(c => <option key={c.id} value={c.id}>{c.label || 'Camera'}</option>)}
+                  </select>
+                )}
+                <div className="flex gap-2 sm:ml-auto">
+                  <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={() => { void startQrScanner(scannerCameraId || undefined); }}>Restart camera</button>
+                  <button className="btn-secondary !min-h-[40px] !px-3 !py-2 text-xs" onClick={() => { void closeQrScanner(); }}>Close</button>
+                </div>
+              </div>
+
+              <div className="mt-4 border-t border-slate-200/80 pt-4 dark:border-slate-800/80">
+                <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">Manual fallback</label>
+                <div className="flex gap-2">
+                  <input className="input !py-2" placeholder="Paste QR code or username..." value={qrInput} onChange={e => setQrInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { void (async () => { const u = parseChatteraQr(qrInput) || qrInput.trim().replace(/^@/,''); if (!u) { setScannerError('Enter a valid Chattera username or QR code.'); return; } await closeQrScanner(); await openProfilePreviewByUsername(u); })(); } }} />
+                  <button className="btn-primary !px-3 !py-2 text-xs" onClick={() => { void (async () => { const u = parseChatteraQr(qrInput) || qrInput.trim().replace(/^@/,''); if (!u) { setScannerError('Enter a valid Chattera username or QR code.'); return; } await closeQrScanner(); await openProfilePreviewByUsername(u); })(); }}>Find</button>
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">If camera scanning isn't available, paste the QR code or type a username.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {qrOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm" onClick={() => setQrOpen(false)}>
+          <div className="card w-full max-w-md p-6" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">My Chattera QR</h3>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Let a friend scan this to find your profile. No private data is shared.</p>
+              </div>
+              <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => setQrOpen(false)}><X size={18}/></button>
+            </div>
+            <div className="mt-5 flex flex-col items-center">
+              <div className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
+                {user?.username ? (
+                  <img
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=0&data=${encodeURIComponent(`chattera:user:${user.username}`)}`}
+                    alt="Your Chattera QR code"
+                    className="h-[220px] w-[220px]"
+                  />
+                ) : <div className="h-[220px] w-[220px] animate-pulse rounded-xl bg-slate-100" />}
+              </div>
+              <div className="mt-4 text-center">
+                <div className="font-semibold text-slate-900 dark:text-white">{user?.display_name}</div>
+                <div className="text-sm text-slate-500">@{user?.username}</div>
+              </div>
+              <div className="mt-4 w-full rounded-xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-[#1B2438] dark:text-slate-300">
+                <div className="font-medium text-slate-800 dark:text-slate-100">Manual add code</div>
+                <div className="mt-1 break-all font-mono">chattera:user:{user?.username}</div>
+              </div>
+              <p className="mt-3 text-center text-xs text-slate-500 dark:text-slate-400">If scanning isn't available, ask your friend to search your username.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {profilePreview?.user && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm" onClick={() => setProfilePreview(null)}>
+          <div className="card w-full max-w-md p-6" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Profile</h3>
+              <button className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => setProfilePreview(null)}><X size={18}/></button>
+            </div>
+            <div className="mt-4 flex flex-col items-center text-center">
+              <Avatar src={getAssetUrl(profilePreview.user.avatar_url)} name={profilePreview.user.display_name || 'User'} size="lg" />
+              <div className="mt-3 text-xl font-semibold text-slate-900 dark:text-white">{profilePreview.user.display_name}</div>
+              <div className="text-sm text-slate-500">@{profilePreview.user.username}</div>
+              {profilePreview.user.status_message && <div className="mt-2 text-sm text-slate-600 dark:text-slate-300">{profilePreview.user.status_message}</div>}
+              {profilePreview.user.bio && <p className="mt-3 max-w-sm text-sm text-slate-500 dark:text-slate-400">{profilePreview.user.bio}</p>}
+            </div>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              {profilePreview.relationship === 'self' && <span className="text-sm text-slate-500">This is you.</span>}
+              {profilePreview.relationship === 'friends' && (
+                <>
+                  <button className="btn-primary" onClick={() => { startDirect(profilePreview.user.id); setProfilePreview(null); }}><MessageCircle size={16}/> Message</button>
+                  <button className="btn-secondary" onClick={() => { removeFriend(profilePreview.user.id); }}>Remove friend</button>
+                </>
+              )}
+              {profilePreview.relationship === 'request_sent' && profilePreview.requestId && (
+                <button className="btn-secondary" onClick={() => cancelRequest(profilePreview.requestId)}>Cancel request</button>
+              )}
+              {profilePreview.relationship === 'request_received' && profilePreview.requestId && (
+                <>
+                  <button className="btn-primary" onClick={() => acceptRequest(profilePreview.requestId)}><Check size={16}/> Accept request</button>
+                  <button className="btn-secondary" onClick={() => rejectRequest(profilePreview.requestId)}>Decline</button>
+                </>
+              )}
+              {profilePreview.relationship === 'none' && (
+                <button className="btn-primary" onClick={() => sendFriendRequest(profilePreview.user.id)}><UserPlus size={16}/> Add Friend</button>
+              )}
+              {profilePreview.relationship === 'blocked' && <span className="text-sm text-amber-600">This user is blocked/unavailable.</span>}
+              {profilePreview.relationship !== 'self' && profilePreview.relationship !== 'blocked' && (
+                <button className="btn-secondary !text-red-600 hover:!bg-red-50 dark:hover:!bg-red-950/20" onClick={() => { blockUser(profilePreview.user.id); setProfilePreview(null); }}><Ban size={16}/> Block</button>
+              )}
             </div>
           </div>
         </div>

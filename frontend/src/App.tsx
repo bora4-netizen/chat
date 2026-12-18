@@ -36,6 +36,7 @@ export default function App() {
             <Route path="/contacts" element={<Protected><ChatPage page="contacts" /></Protected>} />
             <Route path="/calls" element={<Protected><ChatPage page="calls" /></Protected>} />
             <Route path="/groups" element={<Protected><ChatPage page="groups" /></Protected>} />
+            <Route path="/notifications" element={<Protected><ChatPage page="notifications" /></Protected>} />
             <Route path="/profile" element={<Protected><ChatPage page="profile" /></Protected>} />
             <Route path="/settings" element={<Protected><ChatPage page="settings" /></Protected>} />
             <Route path="*" element={<Navigate to="/messages" replace />} />

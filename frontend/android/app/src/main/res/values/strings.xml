@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Chattera</string>
+    <string name="title_activity_main">Chattera</string>
+    <string name="package_name">com.bora.chattera</string>
+    <string name="custom_url_scheme">com.bora.chattera</string>
+</resources>
