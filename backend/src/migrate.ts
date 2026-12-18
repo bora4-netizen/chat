@@ -3,6 +3,7 @@ import path from 'path';
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
+import { waitForDatabase } from './utils/dbRetry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load backend/.env explicitly so startup does not depend on the process CWD.
@@ -159,10 +160,49 @@ export async function runMigrations(opts: { silent?: boolean } = {}) {
   }
 }
 
+function describeDbConnectionError(err: any, cfg: ReturnType<typeof getDbConfig>): string {
+  const code = err?.code ? String(err.code) : '';
+  const base = code ? `${code}: ${err?.message || 'Database connection failed'}` : String(err?.message || err);
+  const target = `${cfg.host}:${cfg.port} db=${cfg.database} user=${cfg.user} ssl=${cfg.ssl}`;
+  if (code === 'ECONNREFUSED') {
+    return `${base}. MySQL refused the TCP connection at ${target}. Verify DB_HOST/DB_PORT point to a reachable MySQL service and that MySQL is listening on that interface/port.`;
+  }
+  if (code === 'ETIMEDOUT' || code === 'ENETUNREACH' || code === 'EHOSTUNREACH') {
+    return `${base}. Could not reach MySQL at ${target}. Check network/firewall/security-group rules and that the DB host/port are correct for this deployment network.`;
+  }
+  if (code === 'ENOTFOUND') {
+    return `${base}. Database host "${cfg.host}" could not be resolved. Verify DB_HOST.`;
+  }
+  if (code === 'ER_ACCESS_DENIED_ERROR' || code === 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR') {
+    return `${base}. MySQL authentication failed for ${target}. Verify DB_USER/DB_PASSWORD (credentials not shown).`;
+  }
+  if (code === 'ER_BAD_DB_ERROR') {
+    return `${base}. Database "${cfg.database}" was not found on ${cfg.host}:${cfg.port}. Verify DB_NAME or allow migration to create it.`;
+  }
+  return `${base} (target ${target})`;
+}
+
 async function main() {
   const cfg = getDbConfig();
   console.log(`[migrate] Connecting to MySQL ${cfg.host}:${cfg.port} db=${cfg.database} user=${cfg.user} passwordSet=${cfg.password.length > 0} ssl=${cfg.ssl}`);
-  await runMigrations();
+  console.log('[migrate] Waiting for MySQL to become ready (max 60s)...');
+  try {
+    await waitForDatabase({
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
+      ssl: cfg.ssl,
+    }, { timeoutMs: 60_000 });
+  } catch (err: any) {
+    throw new Error(describeDbConnectionError(err, cfg));
+  }
+
+  try {
+    await runMigrations();
+  } catch (err: any) {
+    throw new Error(describeDbConnectionError(err, cfg));
+  }
 }
 
 const entry = process.argv[1] ? path.resolve(process.argv[1]) : '';
@@ -170,7 +210,7 @@ const self = path.resolve(new URL(import.meta.url).pathname);
 const isDirectRun = entry === self || /migrate\.(ts|js)$/.test(entry);
 if (isDirectRun) {
   main().catch((err) => {
-    console.error('Migration failed:', err?.message || err);
+    console.error('[migrate] Migration failed:', err?.message || err);
     process.exit(1);
   });
 }

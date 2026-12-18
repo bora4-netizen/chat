@@ -9,6 +9,7 @@ import rateLimit from 'express-rate-limit';
 import { env, getSanitizedDbConfig, getAllowedOrigins } from './config/env.js';
 import { pingDb } from './config/db.js';
 import { runMigrations } from './migrate.js';
+import { waitForDatabase } from './utils/dbRetry.js';
 import { authRouter } from './routes/auth.js';
 import { usersRouter } from './routes/users.js';
 import { friendsRouter } from './routes/friends.js';
@@ -22,16 +23,47 @@ async function main() {
   const dbCfg = getSanitizedDbConfig();
   console.log(`[startup] DB target ${dbCfg.host}:${dbCfg.port} db=${dbCfg.database} user=${dbCfg.user} passwordSet=${dbCfg.passwordSet}`);
 
+  // Wait for MySQL to become reachable (handles startup race where DB starts after backend).
+  console.log(`[startup] Waiting for MySQL connection (max 60s)...`);
+  try {
+    await waitForDatabase({
+      host: env.db.host,
+      port: env.db.port,
+      user: env.db.user,
+      password: env.db.password,
+      ssl: env.db.ssl,
+    }, { timeoutMs: 60_000 });
+  } catch (err: any) {
+    const code = err?.code ? String(err.code) : 'DB_ERROR';
+    const target = `${dbCfg.host}:${dbCfg.port} db=${dbCfg.database} user=${dbCfg.user} ssl=${dbCfg.ssl}`;
+    throw new Error(`[startup] MySQL did not become ready within 60s (${code}) at ${target}. ${err?.message || err}`);
+  }
+
   const autoMigrate = (process.env.AUTO_MIGRATE ?? 'true').toLowerCase() !== 'false';
   if (autoMigrate) {
     console.log('[startup] Running database migrations...');
     await runMigrations();
+    console.log('[startup] Database migrations completed.');
   } else {
     console.log('[startup] AUTO_MIGRATE=false, skipping migrations.');
   }
 
-  await pingDb();
-  console.log('[startup] Database connected');
+  try {
+    await pingDb();
+    console.log('[startup] Database connection verified.');
+  } catch (err: any) {
+    const code = err?.code ? String(err.code) : 'DB_ERROR';
+    const target = `${dbCfg.host}:${dbCfg.port} db=${dbCfg.database} user=${dbCfg.user} ssl=${dbCfg.ssl}`;
+    const hints: Record<string, string> = {
+      ECONNREFUSED: 'MySQL refused the TCP connection. Verify DB_HOST/DB_PORT and that MySQL is listening on that interface/port.',
+      ETIMEDOUT: 'Connection timed out. Check network/firewall/security-group rules and DB host/port reachability.',
+      ENOTFOUND: 'Database host could not be resolved. Verify DB_HOST.',
+      ER_ACCESS_DENIED_ERROR: 'MySQL authentication failed. Verify DB_USER/DB_PASSWORD.',
+      ER_BAD_DB_ERROR: 'Database name was not found. Verify DB_NAME.',
+    };
+    const hint = hints[code] ? ` ${hints[code]}` : '';
+    throw new Error(`[startup] Database connection failed (${code}) at ${target}.${hint} Original: ${err?.message || err}`);
+  }
 
   // Server-side cleanup for disappearing/expired messages
   const cleanupExpiredMessages = async () => {
