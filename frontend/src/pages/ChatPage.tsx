@@ -16,7 +16,7 @@ import type { P2PConnectionState } from '../lib/p2p/types';
 import {
   Search, Send, Paperclip, Moon, Sun, LogOut, UserPlus, Users, Settings, Bell, X,
   Check, CheckCheck, Phone, Mail, AtSign, MoreVertical, Trash2, Edit3, Reply, Ban, BellOff, Image as ImageIcon, MessageSquarePlus, ArrowLeft, Info, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff, Pause, Play,
-  Wifi, WifiOff, Clock, AlertCircle, RefreshCw, MessageCircle, PhoneCall, UserCircle, Radio
+  Wifi, WifiOff, Clock, AlertCircle, RefreshCw, MessageCircle, PhoneCall, UserCircle, Radio, Download
 } from 'lucide-react';
 
 type Tab = 'chats' | 'friends' | 'requests' | 'settings';
@@ -78,6 +78,7 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   const [pendingCount, setPendingCount] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
   const [showGroup, setShowGroup] = useState(false);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
@@ -1363,6 +1364,37 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
   return (
     <div className="h-[100dvh] bg-[var(--bg)] p-0 dark:bg-[#0B1020] sm:p-3">
       {showNearby && <NearbyPanel onClose={() => setShowNearby(false)} />}
+      {showInstallHelp && !isInstalled && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl dark:bg-[#151C2E]">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Download className="text-bora-600" size={20} />
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">Install Chattera</h3>
+              </div>
+              <button onClick={() => setShowInstallHelp(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><X size={18} /></button>
+            </div>
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Add Chattera to your home screen for a full app experience.</p>
+            <div className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-200">
+              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                <div className="font-semibold">iPhone (Safari)</div>
+                <div className="mt-1 text-slate-600 dark:text-slate-300">Tap the <span className="font-medium">Share</span> button, then tap <span className="font-medium">Add to Home Screen</span>.</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                <div className="font-semibold">Android (Chrome)</div>
+                <div className="mt-1 text-slate-600 dark:text-slate-300">Tap the browser menu (<span className="font-medium">⋮</span>), then tap <span className="font-medium">Install app</span> or <span className="font-medium">Add to Home screen</span>.</div>
+              </div>
+            </div>
+            {installPrompt && (
+              <button
+                onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); setShowInstallHelp(false); } }}
+                className="btn-primary mt-4 w-full"
+              >Install now</button>
+            )}
+            <button onClick={() => setShowInstallHelp(false)} className="btn-secondary mt-2 w-full">Close</button>
+          </div>
+        </div>
+      )}
       <div className="mx-auto flex h-full max-w-[1680px] overflow-hidden border-slate-200/80 bg-white shadow-soft dark:border-slate-800/80 dark:bg-[#151C2E] sm:rounded-3xl sm:border">
         {/* Desktop navigation rail */}
         <aside className="hidden w-[88px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#151C2E] lg:flex">
@@ -1435,12 +1467,18 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                 </div>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1">
-                {installPrompt && !isInstalled && (
+                {!isInstalled && (
                   <button
-                    onClick={async () => { try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); } }}
-                    className="inline-flex min-h-[40px] items-center rounded-lg bg-bora-50 px-2.5 py-2 text-xs font-semibold text-bora-700 hover:bg-bora-100 dark:bg-bora-950/40 dark:text-bora-300"
+                    onClick={async () => {
+                      if (installPrompt) {
+                        try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); }
+                      } else {
+                        setShowInstallHelp(true);
+                      }
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-bora-600 px-2.5 py-2 text-xs font-semibold text-white hover:bg-bora-700"
                     title="Install app"
-                  >Install</button>
+                  ><Download size={14} /> Install</button>
                 )}
                 <button onClick={toggle} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>}</button>
                 <button onClick={requestNotificationPermission} className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 ${notificationPermission === 'granted' ? 'text-bora-600 hover:bg-bora-50 dark:hover:bg-bora-950/40' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'}`} title={notificationPermission === 'granted' ? 'Notifications enabled' : 'Enable notifications'}>{notificationPermission === 'granted' ? <Bell size={18} /> : <BellOff size={18}/>}</button>
@@ -1911,6 +1949,21 @@ export function ChatPage({ page = 'messages' }: { page?: AppPage }) {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                  {!isInstalled && (
+                    <button
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-bora-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-bora-700"
+                      title="Install app"
+                      onClick={async () => {
+                        if (installPrompt) {
+                          try { installPrompt.prompt(); await installPrompt.userChoice; } catch {} finally { setInstallPrompt(null); }
+                        } else {
+                          setShowInstallHelp(true);
+                        }
+                      }}
+                    >
+                      <Download size={14} /> <span className="hidden sm:inline">Install</span>
+                    </button>
+                  )}
                   <button className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" title="Conversation details" onClick={() => setShowRight(v => !v)}><Info size={18}/></button>
                   {active.type === 'direct' && activeOther && (
                     <>
